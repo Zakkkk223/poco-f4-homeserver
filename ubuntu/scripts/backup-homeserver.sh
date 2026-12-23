@@ -19,13 +19,23 @@ trap 'rm -rf "${WORK_DIR}"' EXIT
 echo "[$(date)] Memulai backup POCO F4 Home Server..."
 
 # 1. Backup aman SQLite 9Router (mencegah database korup saat container aktif)
-ROUTER_DB="${HOME}/stacks/homeserver/9router-data/db/data.sqlite"
-if [ -f "${ROUTER_DB}" ]; then
-    sqlite3 "${ROUTER_DB}" ".backup '${WORK_DIR}/9router-data.sqlite'"
-    echo " - Database SQLite 9Router berhasil di-snapshot."
-elif [ -d "${HOME}/stacks/homeserver/9router-data" ]; then
-    cp -a "${HOME}/stacks/homeserver/9router-data" "${WORK_DIR}/9router-data"
-    echo " - Direktori 9router-data berhasil disalin."
+ROUTER_DATA_DIR=""
+for candidate in "${HOME}/poco-f4-homeserver/ubuntu/9router-data" "${HOME}/stacks/homeserver/9router-data"; do
+    if [ -d "${candidate}" ]; then
+        ROUTER_DATA_DIR="${candidate}"
+        break
+    fi
+done
+
+if [ -n "${ROUTER_DATA_DIR}" ]; then
+    ROUTER_DB="${ROUTER_DATA_DIR}/db/data.sqlite"
+    if [ -f "${ROUTER_DB}" ]; then
+        sqlite3 "${ROUTER_DB}" ".backup '${WORK_DIR}/9router-data.sqlite'"
+        echo " - Database SQLite 9Router berhasil di-snapshot (${ROUTER_DB})."
+    else
+        cp -a "${ROUTER_DATA_DIR}" "${WORK_DIR}/9router-data"
+        echo " - Direktori 9router-data berhasil disalin (${ROUTER_DATA_DIR})."
+    fi
 fi
 
 # 2. Salin data Hermes Agent (riwayat chat, MEMORY.md, SOUL.md, skills, config)

@@ -464,9 +464,12 @@ STATE_FILE="/tmp/poco_watchdog_last_alert"
 NOW=$(date +%s)
 COOLDOWN=1800
 
+MAX_TEMP_C="${MAX_TEMP_C:-40}"
+MAX_TEMP_RAW=$((MAX_TEMP_C * 10))
+
 ALERTS=()
-if [ "${TEMP_RAW}" -ge 400 ]; then
-    ALERTS+=("Suhu baterai tinggi: ${TEMP_C}°C (>= 40.0°C)")
+if [ "${TEMP_RAW}" -ge "${MAX_TEMP_RAW}" ]; then
+    ALERTS+=("Suhu baterai tinggi: ${TEMP_C}°C (>= ${MAX_TEMP_C}.0°C)")
 fi
 if [ "${STATUS}" = "Discharging" ]; then
     ALERTS+=("Charger terlepas / mati lampu! Mode UPS aktif (Baterai: ${CAP}%)")
@@ -515,13 +518,23 @@ trap 'rm -rf "${WORK_DIR}"' EXIT
 
 echo "[$(date)] Memulai backup POCO F4 Home Server..."
 
-ROUTER_DB="${HOME}/stacks/homeserver/9router-data/db/data.sqlite"
-if [ -f "${ROUTER_DB}" ]; then
-    sqlite3 "${ROUTER_DB}" ".backup '${WORK_DIR}/9router-data.sqlite'"
-    echo " - Database SQLite 9Router berhasil di-snapshot."
-elif [ -d "${HOME}/stacks/homeserver/9router-data" ]; then
-    cp -a "${HOME}/stacks/homeserver/9router-data" "${WORK_DIR}/9router-data"
-    echo " - Direktori 9router-data berhasil disalin."
+ROUTER_DATA_DIR=""
+for candidate in "${HOME}/poco-f4-homeserver/ubuntu/9router-data" "${HOME}/stacks/homeserver/9router-data"; do
+    if [ -d "${candidate}" ]; then
+        ROUTER_DATA_DIR="${candidate}"
+        break
+    fi
+done
+
+if [ -n "${ROUTER_DATA_DIR}" ]; then
+    ROUTER_DB="${ROUTER_DATA_DIR}/db/data.sqlite"
+    if [ -f "${ROUTER_DB}" ]; then
+        sqlite3 "${ROUTER_DB}" ".backup '${WORK_DIR}/9router-data.sqlite'"
+        echo " - Database SQLite 9Router berhasil di-snapshot (${ROUTER_DB})."
+    else
+        cp -a "${ROUTER_DATA_DIR}" "${WORK_DIR}/9router-data"
+        echo " - Direktori 9router-data berhasil disalin (${ROUTER_DATA_DIR})."
+    fi
 fi
 
 if [ -d "${HOME}/.hermes" ]; then

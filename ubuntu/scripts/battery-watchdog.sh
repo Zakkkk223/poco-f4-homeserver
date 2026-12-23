@@ -28,9 +28,12 @@ STATE_FILE="/tmp/poco_watchdog_last_alert"
 NOW=$(date +%s)
 COOLDOWN=1800 # Anti-spam: kirim ulang alert maksimal setiap 30 menit
 
+MAX_TEMP_C="${MAX_TEMP_C:-40}"
+MAX_TEMP_RAW=$((MAX_TEMP_C * 10))
+
 ALERTS=()
-if [ "${TEMP_RAW}" -ge 400 ]; then
-    ALERTS+=("Suhu baterai tinggi: ${TEMP_C}°C (>= 40.0°C)")
+if [ "${TEMP_RAW}" -ge "${MAX_TEMP_RAW}" ]; then
+    ALERTS+=("Suhu baterai tinggi: ${TEMP_C}°C (>= ${MAX_TEMP_C}.0°C)")
 fi
 if [ "${STATUS}" = "Discharging" ]; then
     ALERTS+=("Charger terlepas / mati lampu! Mode UPS aktif (Baterai: ${CAP}%)")
