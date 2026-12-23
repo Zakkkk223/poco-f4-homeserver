@@ -1,0 +1,52 @@
+# ==============================================================================
+# Caddyfile — Reverse Proxy untuk POCO F4 Home Server (di belakang Cloudflare Tunnel)
+# ==============================================================================
+# Cloudflare Tunnel menangani HTTPS di edge Cloudflare dan meneruskan trafik HTTP
+# internal ke container ini melalui alamat: http://caddy:80
+#
+# PERINGATAN KEAMANAN:
+# JANGAN PERNAH mengarahkan reverse_proxy publik ke port admin privat:
+#   - 7777  (POCO Panel)
+#   - 8787  (Hermes WebUI)
+#   - 20128 (9Router)
+#   - 3001  (Uptime Kuma)
+# Biarkan keempat layanan di atas tetap privat melalui Tailscale Serve!
+
+{
+	auto_https off
+}
+
+# 1. Default / halaman tes hosting (menjawab http://caddy:80 jika domain belum dipetakan)
+:80 {
+	encode zstd gzip
+	root * /srv/sites/default
+	file_server
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+}
+
+# 2. Contoh Hosting Website Statis (HTML/CSS/JS/Vite build di ./sites/web-anda/)
+#    Di Cloudflare Tunnel -> Public Hostname: web.domainanda.com -> Service: http://caddy:80
+# http://web.domainanda.com {
+# 	encode zstd gzip
+# 	root * /srv/sites/web-anda
+# 	file_server
+# }
+
+# 3. Contoh Reverse Proxy ke Container Docker lain (yang berada di network 'public-edge')
+#    Di Cloudflare Tunnel -> Public Hostname: app.domainanda.com -> Service: http://caddy:80
+# http://app.domainanda.com {
+# 	encode zstd gzip
+# 	reverse_proxy nama-container-app:3000
+# }
+
+# 4. Contoh Reverse Proxy ke Aplikasi yang berjalan di Host Ubuntu (misal port 4000)
+#    Di Cloudflare Tunnel -> Public Hostname: api.domainanda.com -> Service: http://caddy:80
+# http://api.domainanda.com {
+# 	encode zstd gzip
+# 	reverse_proxy host.docker.internal:4000
+# }

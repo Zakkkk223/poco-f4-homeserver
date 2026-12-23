@@ -12,7 +12,7 @@ services:
     environment:
       - PORT=20128
       - HOSTNAME=0.0.0.0
-      - INITIAL_PASSWORD=GantiDenganPasswordKuatAnda123!
+      - INITIAL_PASSWORD=${NINEROUTER_INITIAL_PASSWORD:-GantiDenganPasswordKuatAnda123!}
     deploy:
       resources:
         limits:
@@ -30,3 +30,51 @@ services:
       resources:
         limits:
           memory: 256M
+
+  # ============================================================================
+  # Hosting Publik Opsional (Profile: "hosting")
+  # Jalankan dengan: docker compose --profile hosting up -d
+  # Terisolasi di network 'public-edge' agar tidak tercampur dengan layanan privat.
+  # ============================================================================
+  caddy:
+    image: caddy:2-alpine
+    container_name: caddy
+    profiles: ["hosting"]
+    restart: unless-stopped
+    ports:
+      # Hanya bind lokal untuk pengujian cepat (akses publik lewat Cloudflare Tunnel)
+      - "127.0.0.1:8080:80"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy/data:/data
+      - ./caddy/config:/config
+      - ./sites:/srv/sites:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - public-edge
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: cloudflared
+    profiles: ["hosting"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - caddy
+    networks:
+      - public-edge
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+networks:
+  public-edge:
+    driver: bridge

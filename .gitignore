@@ -14,6 +14,8 @@ __pycache__/
 # Runtime data & backups
 9router-data/
 uptime-kuma-data/
+caddy/data/
+caddy/config/
 backups/
 logs/
 *.sqlite

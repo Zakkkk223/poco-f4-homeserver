@@ -271,6 +271,8 @@ docker compose up -d
 docker ps
 ```
 
+*(Jika Anda meng-clone repositori `poco-f4-homeserver`, cukup salin langsung folder `ubuntu/` ke `~/stacks/homeserver/`, buat file `.env` dari `.env.example`, lalu jalankan `docker compose up -d`).*
+
 ### Konfigurasi Awal `9Router` (Lewat Browser PC via SSH Tunnel)
 Buka jendela terminal baru di PC lalu buat SSH tunnel agar login OAuth provider berjalan mulus di `localhost`:
 ```bash
@@ -281,6 +283,27 @@ Lalu buka browser PC ke `http://localhost:20128/dashboard`:
 2. **Menu `Providers`:** Sambungkan provider AI Anda (OAuth maupun API Key).
 3. **Menu `Combos`:** Buat combo fallback (misal bernama `hermes-auto`), susun model prioritas dari atas ke bawah *(pastikan context window minimal **64K token**)*.
 4. **Menu `Endpoint & Key`:** Buat API Key baru khusus Hermes Agent dan salin.
+
+### Tahap 4B (Opsional): Hosting Website Publik via `Caddy` + `Cloudflare Tunnel`
+File [docker-compose.yml](../ubuntu/docker-compose.yml) sudah menyertakan layanan **`caddy`** (Reverse Proxy ringan ~20 MB RAM) dan **`cloudflared`** (Cloudflare Tunnel) di bawah profile `hosting` pada jaringan terisolasi `public-edge` sehingga **tidak tercampur dengan layanan privat** (`9Router`, `Hermes WebUI`, `POCO Panel`).
+
+1. **Buat Tunnel di Cloudflare Zero Trust:**
+   - Buka https://one.dash.cloudflare.com -> **Networks -> Tunnels -> Create a tunnel -> Cloudflared**.
+   - Salin **Tunnel Token** yang diberikan.
+   - Pada tab **Public Hostname**, arahkan domain Anda (misal `web.domainanda.com`) ke Service Type `HTTP` dengan URL **`caddy:80`**.
+2. **Isi Token di `.env` & Jalankan Profile `hosting`:**
+   ```bash
+   cd ~/poco-f4-homeserver/ubuntu
+   cp -n .env.example .env && chmod 600 .env
+   nano .env   # Isi NINEROUTER_INITIAL_PASSWORD & CLOUDFLARE_TUNNEL_TOKEN
+
+   # Jalankan seluruh stack termasuk Caddy + Cloudflare Tunnel
+   docker compose --profile hosting up -d
+   ```
+3. **Atur Routing Domain di [caddy/Caddyfile](../ubuntu/caddy/Caddyfile):**
+   - Taruh file web statis Anda di `ubuntu/sites/<nama-web>/` atau arahkan `reverse_proxy` ke container aplikasi publik Anda di network `public-edge`.
+   - Reload Caddy tanpa downtime: `docker exec caddy caddy reload --config /etc/caddy/Caddyfile`.
+   - **Peringatan Keamanan:** Jangan pernah mengarahkan `Caddyfile` ke port privat `7777` (POCO Panel), `8787` (Hermes WebUI), `20128` (9Router), atau `3001` (Uptime Kuma).
 
 ---
 
