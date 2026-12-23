@@ -1,0 +1,20 @@
+{
+  "name": "POCO Panel — F4 Home Server",
+  "short_name": "POCO Panel",
+  "description": "Panel kontrol ringan untuk POCO F4 munch Android Home Server (Ki-Kernel, Docker, Hermes Agent, Tailscale).",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#111315",
+  "theme_color": "#111315",
+  "lang": "id",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

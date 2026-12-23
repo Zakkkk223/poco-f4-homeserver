@@ -1,0 +1,28 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+
+# Environment & Secrets
+.env
+*.env
+!*.env.example
+
+# Runtime data & backups
+9router-data/
+uptime-kuma-data/
+backups/
+logs/
+*.sqlite
+*.sqlite3
+*.log
+*.tar.gz
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

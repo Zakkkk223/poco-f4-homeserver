@@ -1,0 +1,32 @@
+services:
+  9router:
+    image: decolua/9router:latest
+    container_name: 9router
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:20128:20128"
+      # Port callback OAuth lokal (misal Codex) — diakses aman lewat SSH tunnel dari PC
+      - "127.0.0.1:1455:1455"
+    volumes:
+      - ./9router-data:/app/data
+    environment:
+      - PORT=20128
+      - HOSTNAME=0.0.0.0
+      - INITIAL_PASSWORD=GantiDenganPasswordKuatAnda123!
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
+
+  uptime-kuma:
+    image: louislam/uptime-kuma:1
+    container_name: uptime-kuma
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - ./uptime-kuma-data:/app/data
+    deploy:
+      resources:
+        limits:
+          memory: 256M

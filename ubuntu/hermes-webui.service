@@ -1,0 +1,19 @@
+[Unit]
+Description=Hermes WebUI (Antigravity-style Agent Web Workspace)
+After=network-online.target docker.service hermes-gateway.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=server
+WorkingDirectory=/home/server/hermes-webui
+Environment="HOME=/home/server"
+Environment="PATH=/home/server/.local/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="HERMES_WEBUI_HOST=127.0.0.1"
+Environment="HERMES_WEBUI_PORT=8787"
+ExecStart=/usr/bin/python3 /home/server/hermes-webui/bootstrap.py --foreground --no-browser
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
