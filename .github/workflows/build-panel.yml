@@ -1,0 +1,58 @@
+name: Build & Test POCO Panel (Rust / aarch64)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "panel/**"
+      - ".github/workflows/build-panel.yml"
+  pull_request:
+    paths:
+      - "panel/**"
+  workflow_dispatch:
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: panel
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (with aarch64 target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+
+      - name: Install aarch64 cross-compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu
+
+      - name: Run Rust integration tests
+        run: cargo test --locked
+
+      - name: Build release binary for POCO F4 (aarch64-unknown-linux-gnu)
+        run: |
+          cargo build --release --locked --target aarch64-unknown-linux-gnu
+          file target/aarch64-unknown-linux-gnu/release/poco-panel
+          ls -lh target/aarch64-unknown-linux-gnu/release/poco-panel
+
+      - name: Build release binary for PC (x86_64-unknown-linux-gnu)
+        run: |
+          cargo build --release --locked
+          ls -lh target/release/poco-panel
+
+      - name: Upload POCO F4 (aarch64) binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: poco-panel-linux-aarch64
+          path: panel/target/aarch64-unknown-linux-gnu/release/poco-panel
+
+      - name: Upload PC (x86_64) binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: poco-panel-linux-x86_64
+          path: panel/target/release/poco-panel

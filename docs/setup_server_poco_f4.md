@@ -370,21 +370,20 @@ sudo systemctl status hermes-webui
 
 ---
 
-## Tahap 5B: Pasang `POCO Panel` (Web Control Center di `127.0.0.1:7777`)
+## Tahap 5B: Pasang `POCO Panel` (Rust / Axum Web Control Center di `127.0.0.1:7777`)
 
-**POCO Panel** adalah panel kontrol web ringan (FastAPI + Vanilla PWA) untuk memantau CPU/RAM/ZRAM/suhu baterai, mengubah *Bypass Charging* & `Ki-Profile`, mengelola layanan systemd/Docker, melihat log langsung, dan memicu backup langsung dari browser HP atau PC. Lihat detail lengkap di [panel/README.md](../panel/README.md).
+**POCO Panel** adalah panel kontrol web super ringan berbasis **Rust (`Axum`) single binary (~6–12 MB RAM)** dengan frontend PWA tertanam langsung, untuk memantau CPU/RAM/ZRAM/suhu baterai, mengubah *Bypass Charging* & `Ki-Profile`, mengelola layanan systemd/Docker, melihat log langsung, dan memicu backup dari browser HP atau PC. Lihat detail lengkap di [panel/README.md](../panel/README.md).
 
-1. **Salin folder `panel/` dari PC ke `~/poco-panel` di POCO F4:**
-   ```bash
-   scp -P 2222 -r poco-f4-homeserver/panel server@poco-server:~/poco-panel
-   ```
+1. **Siapkan binary `aarch64` di POCO F4 (pilih salah satu):**
+   - **Cara Paling Cepat (Tanpa Install Rust di HP):** Unduh artefak `poco-panel-linux-aarch64` dari tab **GitHub Actions** repositori Anda, lalu simpan sebagai `~/poco-f4-homeserver/panel/poco-panel` (`chmod +x`).
+   - **Atau Compile Langsung di POCO F4:** Install Rust (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y`), lalu `install-panel.sh` akan otomatis menjalankan `cargo build --release`.
 2. **Jalankan installer idempoten di sesi SSH `server@poco-server`** (lihat [install-panel.sh](../panel/install-panel.sh) & [poco-panel.service](../panel/poco-panel.service)):
    ```bash
-   cd ~/poco-panel
+   cd ~/poco-f4-homeserver/panel
    chmod +x install-panel.sh
    bash install-panel.sh
    ```
-   Installer otomatis membuat Python `.venv`, memasang `/etc/systemd/system/poco-panel.service` pada `127.0.0.1:7777`, menambahkan aturan sudoers terbatas `/etc/sudoers.d/poco-panel` (divalidasi `visudo -cf`), mengaktifkan `poco-panel.service`, dan memverifikasi `http://127.0.0.1:7777/api/health`.
+   Installer otomatis memasang binary tunggal `poco-panel`, membuat `/etc/systemd/system/poco-panel.service` pada `127.0.0.1:7777`, menambahkan aturan sudoers terbatas `/etc/sudoers.d/poco-panel` (divalidasi `visudo -cf`), mengaktifkan `poco-panel.service`, dan memverifikasi `http://127.0.0.1:7777/api/health`.
 3. **Ekspos via Tailscale Serve HTTPS (port `7443`):**
    ```bash
    sudo tailscale serve --bg --https=7443 http://127.0.0.1:7777

@@ -1,5 +1,5 @@
 [Unit]
-Description=POCO Panel (Web Control Center for POCO F4 Home Server)
+Description=POCO Panel — Rust (Axum) Web Control Center for POCO F4 Home Server
 After=network-online.target docker.service
 Wants=network-online.target
 
@@ -8,11 +8,11 @@ Type=simple
 User=server
 WorkingDirectory=/home/server/poco-panel
 Environment="HOME=/home/server"
-Environment="PATH=/home/server/poco-panel/.venv/bin:/home/server/.local/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PATH=/home/server/.local/bin:/usr/local/bin:/usr/bin:/bin"
 Environment="POCO_PANEL_HOST=127.0.0.1"
 Environment="POCO_PANEL_PORT=7777"
 EnvironmentFile=-/home/server/.config/poco-panel.env
-ExecStart=/home/server/poco-panel/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 7777
+ExecStart=/home/server/poco-panel/poco-panel
 Restart=always
 RestartSec=5
 

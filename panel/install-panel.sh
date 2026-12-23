@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# POCO Panel Installer — Ubuntu 24.04 (Droidspaces) on POCO F4 (munch)
-# Idempotent setup script. Run as user 'server' inside Ubuntu 24.04:
-#   cd ~/poco-panel && bash install-panel.sh
+# POCO Panel Installer (Rust / Axum Single Binary) — Ubuntu 24.04 on POCO F4
+# Idempotent setup script. Jalankan sebagai user 'server' di Ubuntu Droidspaces:
+#   cd ~/poco-f4-homeserver/panel && bash install-panel.sh
 # ==============================================================================
 set -euo pipefail
 
@@ -12,6 +12,7 @@ POCO_PANEL_PORT="${POCO_PANEL_PORT:-7777}"
 SERVICE_NAME="poco-panel.service"
 SERVICE_DEST="/etc/systemd/system/${SERVICE_NAME}"
 SUDOERS_DEST="/etc/sudoers.d/poco-panel"
+BIN_DEST="${PANEL_DIR}/poco-panel"
 
 if [ "$(id -u)" -eq 0 ]; then
     SERVER_USER="${SERVER_USER:-${SUDO_USER:-server}}"
@@ -27,9 +28,7 @@ if ! id "${SERVER_USER}" >/dev/null 2>&1; then
 fi
 
 SERVER_HOME="$(getent passwd "${SERVER_USER}" | cut -d: -f6)"
-if [ -z "${SERVER_HOME}" ]; then
-    SERVER_HOME="/home/${SERVER_USER}"
-fi
+[ -n "${SERVER_HOME}" ] || SERVER_HOME="/home/${SERVER_USER}"
 
 run_as_server() {
     if [ "$(id -un)" = "${SERVER_USER}" ]; then
@@ -39,35 +38,39 @@ run_as_server() {
     fi
 }
 
-for cmd in python3 curl systemctl visudo; do
+for cmd in curl systemctl visudo; do
     if ! command -v "${cmd}" >/dev/null 2>&1; then
         echo "Error: perintah '${cmd}' tidak ditemukan. Pastikan Ubuntu setup dasar sudah dijalankan." >&2
         exit 1
     fi
 done
 
-if [ ! -f "${PANEL_DIR}/requirements.txt" ] || [ ! -f "${PANEL_DIR}/app.py" ]; then
-    echo "Error: file app.py atau requirements.txt tidak ditemukan di ${PANEL_DIR}." >&2
-    exit 1
+echo "==> [1/5] Menyiapkan binary Rust POCO Panel di ${BIN_DEST} ..."
+ARCH="$(uname -m)"
+
+if [ -x "${BIN_DEST}" ]; then
+    echo "    Menggunakan binary siap pakai: ${BIN_DEST}"
+elif [ "${ARCH}" = "aarch64" ] && [ -x "${PANEL_DIR}/target/aarch64-unknown-linux-gnu/release/poco-panel" ]; then
+    run_as_server cp "${PANEL_DIR}/target/aarch64-unknown-linux-gnu/release/poco-panel" "${BIN_DEST}"
+elif [ -x "${PANEL_DIR}/target/release/poco-panel" ]; then
+    run_as_server cp "${PANEL_DIR}/target/release/poco-panel" "${BIN_DEST}"
+else
+    CARGO_BIN="$(command -v cargo || echo "${SERVER_HOME}/.cargo/bin/cargo")"
+    if [ ! -x "${CARGO_BIN}" ]; then
+        echo "Error: binary 'poco-panel' belum ada dan 'cargo' belum terpasang." >&2
+        echo "Pilih salah satu:" >&2
+        echo "  A) Unduh binary prebuilt 'poco-panel-linux-aarch64' dari GitHub Actions lalu simpan ke ${BIN_DEST} && chmod +x ${BIN_DEST}" >&2
+        echo "  B) Install Rust di POCO F4: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y" >&2
+        exit 1
+    fi
+    echo "    Mengompilasi POCO Panel (release) menggunakan ${CARGO_BIN}..."
+    run_as_server bash -c "cd '${PANEL_DIR}' && '${CARGO_BIN}' build --release"
+    run_as_server cp "${PANEL_DIR}/target/release/poco-panel" "${BIN_DEST}"
 fi
 
-echo "==> [1/5] Menyiapkan Python virtual environment di ${PANEL_DIR}/.venv ..."
-if ! python3 -m venv --help >/dev/null 2>&1; then
-    echo "    Menginstall paket python3-venv..."
-    ${SUDO} apt-get update
-    ${SUDO} apt-get install -y python3-venv
-fi
-
-if [ ! -x "${PANEL_DIR}/.venv/bin/python" ]; then
-    run_as_server python3 -m venv "${PANEL_DIR}/.venv"
-fi
-
-run_as_server "${PANEL_DIR}/.venv/bin/pip" install --upgrade pip --quiet
-run_as_server "${PANEL_DIR}/.venv/bin/pip" install -r "${PANEL_DIR}/requirements.txt"
-
+chmod 755 "${BIN_DEST}"
 run_as_server mkdir -p "${SERVER_HOME}/.config" "${SERVER_HOME}/logs" "${SERVER_HOME}/backups"
 
-# Izinkan user membaca journald untuk viewer log systemd tanpa akses sudo luas
 if getent group systemd-journal >/dev/null 2>&1; then
     ${SUDO} usermod -aG systemd-journal "${SERVER_USER}" || true
 fi
@@ -77,19 +80,9 @@ TMP_SERVICE="$(mktemp)"
 TMP_SUDOERS="$(mktemp)"
 trap 'rm -f "${TMP_SERVICE}" "${TMP_SUDOERS}"' EXIT
 
-if [ -f "${PANEL_DIR}/poco-panel.service" ]; then
-    sed \
-        -e "s|^User=.*|User=${SERVER_USER}|" \
-        -e "s|/home/server/poco-panel|${PANEL_DIR}|g" \
-        -e "s|/home/server|${SERVER_HOME}|g" \
-        -e "s|POCO_PANEL_HOST=127.0.0.1|POCO_PANEL_HOST=${POCO_PANEL_HOST}|g" \
-        -e "s|POCO_PANEL_PORT=7777|POCO_PANEL_PORT=${POCO_PANEL_PORT}|g" \
-        -e "s|--host 127.0.0.1 --port 7777|--host ${POCO_PANEL_HOST} --port ${POCO_PANEL_PORT}|g" \
-        "${PANEL_DIR}/poco-panel.service" > "${TMP_SERVICE}"
-else
-    cat > "${TMP_SERVICE}" <<EOF
+cat > "${TMP_SERVICE}" <<EOF
 [Unit]
-Description=POCO Panel (Web Control Center for POCO F4 Home Server)
+Description=POCO Panel — Rust (Axum) Web Control Center for POCO F4 Home Server
 After=network-online.target docker.service
 Wants=network-online.target
 
@@ -98,18 +91,17 @@ Type=simple
 User=${SERVER_USER}
 WorkingDirectory=${PANEL_DIR}
 Environment="HOME=${SERVER_HOME}"
-Environment="PATH=${PANEL_DIR}/.venv/bin:${SERVER_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PATH=${SERVER_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin"
 Environment="POCO_PANEL_HOST=${POCO_PANEL_HOST}"
 Environment="POCO_PANEL_PORT=${POCO_PANEL_PORT}"
 EnvironmentFile=-${SERVER_HOME}/.config/poco-panel.env
-ExecStart=${PANEL_DIR}/.venv/bin/uvicorn app:app --host ${POCO_PANEL_HOST} --port ${POCO_PANEL_PORT}
+ExecStart=${BIN_DEST}
 Restart=always
 RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
 EOF
-fi
 
 ${SUDO} install -m 0644 -o root -g root "${TMP_SERVICE}" "${SERVICE_DEST}"
 
@@ -177,17 +169,12 @@ fi
 echo "    Health check OK: ${HEALTH_RESPONSE}"
 echo ""
 echo "======================================================================"
-echo "POCO Panel berhasil terpasang dan aktif di http://${POCO_PANEL_HOST}:${POCO_PANEL_PORT}"
+echo "POCO Panel (Rust/Axum) aktif di http://${POCO_PANEL_HOST}:${POCO_PANEL_PORT}"
 echo ""
-echo "Langkah selanjutnya — ekspos HTTPS privat lewat Tailscale Serve:"
+echo "Ekspos HTTPS privat lewat Tailscale Serve:"
 echo "  sudo tailscale serve --bg --https=7443 http://${POCO_PANEL_HOST}:${POCO_PANEL_PORT}"
 echo "  tailscale serve status"
 echo ""
 echo "Akses dari HP / PC (Tailscale aktif):"
 echo "  https://poco-server.<tailnet-anda>.ts.net:7443"
-echo ""
-echo "(Opsional) Tambah proteksi password panel:"
-echo "  printf 'POCO_PANEL_PASSWORD=\"PasswordKuatAnda\"\\n' > ${SERVER_HOME}/.config/poco-panel.env"
-echo "  chmod 600 ${SERVER_HOME}/.config/poco-panel.env"
-echo "  sudo systemctl restart poco-panel"
 echo "======================================================================"

@@ -6,7 +6,7 @@ Kumpulan skrip otomatisasi, konfigurasi Docker, panduan lengkap, dan aplikasi ko
 - **Ubuntu 24.04 LTS ARM64 (`Droidspaces-OSS`)** dengan **`systemd` asli (PID 1)** & *Run at Boot*
 - **Docker Engine + Docker Compose**: **`9Router`** (AI Gateway + Auto-Fallback + Token Saver), **`Uptime Kuma`** (Monitoring), serta profile opsional **`hosting`** (**`Caddy` Reverse Proxy + `Cloudflare Tunnel`** terisolasi di network `public-edge` untuk hosting website publik)
 - **Hermes Agent (`hermes-gateway`)** + **`Hermes WebUI`** (antarmuka web 3-panel ala Antigravity dengan riwayat percakapan yang bisa diklik kembali)
-- **POCO Panel** (`panel/`) — Web Control Panel ringan (FastAPI + Vanilla PWA) untuk memantau & mengontrol suhu, Bypass Charging, Ki-Profile, layanan `systemd`, Docker, log, dan backup dari HP utama
+- **POCO Panel** (`panel/`) — Web Control Panel ringan berbasis **Rust (`Axum`) single binary (~6–12 MB RAM)** dengan frontend PWA tertanam langsung, lengkap dengan cross-compile `aarch64` (POCO F4) dan GitHub Actions CI
 - **Tailscale Serve HTTPS** — Akses aman dari luar jaringan Wi-Fi (4G/5G) tanpa beli domain dan tanpa port forwarding router
 
 ---
@@ -15,17 +15,20 @@ Kumpulan skrip otomatisasi, konfigurasi Docker, panduan lengkap, dan aplikasi ko
 
 ```text
 poco-f4-homeserver/
+├── .github/workflows/
+│   └── build-panel.yml             # CI otomatis: cargo test + build binary aarch64 (POCO F4) & x86_64
 ├── android/
 │   └── 99-poco-server.sh           # Boot script Android: Bypass Charging 45-55%, ZRAM ZSTD 3GB, Anti-Doze, WakeLock
 ├── docs/
 │   ├── flashing_poco_f4_munch.md   # Panduan step-by-step flashing LineageOS 23.2 Vanilla + Ki-Kernel
 │   └── setup_server_poco_f4.md     # Panduan lengkap setup Ubuntu, Docker, 9Router, Hermes, POCO Panel, & Tailscale
-├── panel/                          # POCO Panel — Web Control Center (FastAPI + Vanilla PWA)
-│   ├── app.py
-│   ├── system_drivers.py
-│   ├── static/                     # HTML, CSS, JS, PWA manifest & icon
-│   ├── tests/test_api.py           # 51 automated pytest tests
-│   ├── install-panel.sh            # One-click installer di Ubuntu Droidspaces
+├── panel/                          # POCO Panel — Web Control Center (Rust / Axum Single Binary + Embedded PWA)
+│   ├── Cargo.toml
+│   ├── .cargo/config.toml          # Konfigurasi linker cross-compile aarch64-unknown-linux-gnu
+│   ├── src/                        # main.rs, lib.rs (Axum router + embedded PWA), models.rs, drivers.rs
+│   ├── static/                     # HTML, CSS, JS, PWA manifest & icon (tertanam otomatis saat compile)
+│   ├── tests/api_tests.rs          # Integration tests Rust (keamanan, allowlist, auth, API)
+│   ├── install-panel.sh            # One-click installer binary Rust di Ubuntu Droidspaces
 │   ├── poco-panel.service
 │   └── README.md
 └── ubuntu/

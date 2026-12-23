@@ -1,99 +1,78 @@
-# POCO Panel — Web Control Center untuk POCO F4 (`munch`) Home Server
+# POCO Panel — Web Control Center (Rust / Axum)
 
-**POCO Panel** adalah panel kontrol web (*Progressive Web App*) yang ringan dan *self-hosted* berbasis **FastAPI** + **Vanilla HTML/CSS/JS** (tanpa *build step* Node/npm). Panel ini berjalan di dalam container **Ubuntu 24.04 (Droidspaces)** pada port lokal `127.0.0.1:7777` untuk memantau dan mengontrol seluruh komponen home server POCO F4 Anda dari HP utama maupun laptop.
+Panel kontrol web ringan (*self-hosted*, **1 file binary Rust tunggal** dengan frontend PWA tertanam langsung di dalam binary, pemakaian RAM **~6–12 MB**) untuk **POCO F4 (`munch`) Home Server** (`LineageOS 23.2` + `Ki-Kernel` + `Droidspaces` Ubuntu 24.04 + Docker + `9Router` + `Hermes Agent & WebUI` + `Tailscale`).
 
 ---
 
 ## Fitur Utama
 
-1. **Ringkasan & Akses Cepat (*Quick Launch Hub*)**
-   - Telemetri langsung (auto-refresh 3 detik): CPU, Load Average, RAM, ZRAM (algoritma & pemakaian), Storage UFS, trafik jaringan, IP Tailscale/Wi-Fi, uptime, dan versi kernel.
-   - Tautan cepat (*Quick Launch*) ke **Hermes WebUI**, **9Router Dashboard**, dan **Uptime Kuma** dengan editor URL Tailnet bawaan.
-2. **Daya & Kernel (`Ki-Kernel`)**
-   - Pantauan baterai & suhu real-time (kapasitas %, status `Bypass / Charging / Discharging`, suhu °C, tegangan mV, arus mA).
-   - Kontrol langsung node `Ki-Kernel`: **Hardware Bypass Charging** (`/proc/bypass_charging`), **Fast Charge** (`/proc/fast_charge`), dan **Ki-Profile** (`0` Hemat Daya, `1` Seimbang, `2` Performa pada `/proc/ki_profile`).
-   - Pengaturan batas penjaga baterai (*Power Guard*) serta konfigurasi **Alert Telegram** (`~/.config/poco-watchdog.env`).
-3. **Layanan Systemd & Container Docker**
-   - Status & kontrol `Start` / `Restart` / `Stop` untuk 6 layanan systemd utama (`hermes-webui`, `hermes-gateway`, `docker`, `tailscaled`, `ssh`, `cron`) dan container Docker (`9router`, `uptime-kuma`, dll.).
-   - Tombol satu klik untuk **Update Stack Docker** dan **Bersihkan Cache Docker** (*prune*).
-4. **Backup, Log Langsung & Pemeliharaan**
-   - Daftar arsip backup `~/backups/poco-homeserver-*.tar.gz`, status `rclone`, serta tombol **Backup Sekarang**.
-   - **Live Log Viewer** untuk `hermes-webui`, `hermes-gateway`, `9router`, `uptime-kuma`, `backup`, `docker-maintenance`, dan `poco-panel`.
-   - Utilitas cepat: **Hermes Doctor**, **Update Hermes**, dan **Reboot Server** (dengan modal konfirmasi eksplisit).
+- **Ringkasan Real-Time:** CPU, RAM, ZRAM (`zstd`), Storage UFS, Jaringan, status daya/suhu, serta **Akses Cepat** ke *Hermes WebUI* (`:443`), *9Router Dashboard* (`:8443`), dan *Uptime Kuma* (`:9443`).
+- **Daya & Kernel (`Ki-Kernel`):** Saklar **Hardware Bypass Charging** (`/proc/bypass_charging`), **Fast Charge** (`/proc/fast_charge`), pemilih **Ki-Profile** (`0` Hemat Daya, `1` Seimbang, `2` Performa), serta konfigurasi batas cas & alert Telegram (`~/.config/poco-watchdog.env` `chmod 600`).
+- **Layanan & Docker:** Kontrol `start / stop / restart` dan log cepat untuk 6 unit `systemd` ter-allowlist serta seluruh container Docker (`9router`, `uptime-kuma`, `caddy`, `cloudflared`), plus **Update Stack** & **Docker Prune**.
+- **Backup & Log:** Daftar arsip `~/backups/`, tombol **Backup Sekarang**, **Live Log Viewer** (`hermes-webui`, `hermes-gateway`, `9router`, `uptime-kuma`, `caddy`, `cloudflared`, `backup`, `docker-maintenance`, `poco-panel`), **Hermes Doctor**, **Update Hermes**, dan **Reboot** dengan modal konfirmasi.
+- **PWA Ready:** Tampilan dark graphite responsif desktop & mobile, siap di-*Add to Home Screen* di HP utama.
 
 ---
 
-## Menjalankan Mode Demo di PC (Pratinjau / Pengembangan)
-
-Mode demo mensimulasikan telemetri POCO F4 (Snapdragon 870 8GB/256GB) di memori sehingga seluruh tombol, sakelar, log, dan aksi dapat dicoba tanpa perangkat Android:
+## 1. Uji Coba Cepat di PC (Mode Demo)
 
 ```bash
-cd poco-f4-homeserver/panel
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-
-POCO_PANEL_DEMO=1 .venv/bin/uvicorn app:app --host 127.0.0.1 --port 7777
+cd panel
+POCO_PANEL_DEMO=1 cargo run
+# Buka di browser: http://127.0.0.1:7777
 ```
 
-Buka browser di PC ke `http://127.0.0.1:7777`. Indikator **Mode Demo** akan tampil di header panel.
+Jalankan suite pengujian otomatis:
+```bash
+cargo test
+```
 
 ---
 
-## Deploy di POCO F4 (Ubuntu 24.04 Droidspaces)
+## 2. Cross-Compile untuk POCO F4 (`aarch64`)
 
-1. **Salin folder `panel/` dari PC ke POCO F4** (pastikan Tailscale & SSH port `2222` sudah aktif):
+### Opsi A: Otomatis lewat GitHub Actions (Paling Praktis)
+Setiap push ke branch `main`, workflow `.github/workflows/build-panel.yml` otomatis menjalankan `cargo test` dan mengompilasi artefak siap pakai **`poco-panel-linux-aarch64`** (bisa langsung diunduh dari tab **Actions** di GitHub).
+
+### Opsi B: Cross-Compile dari PC Linux (Ubuntu/Debian/WSL2)
+```bash
+rustup target add aarch64-unknown-linux-gnu
+sudo apt-get install -y gcc-aarch64-linux-gnu
+
+cd panel
+cargo build --release --target aarch64-unknown-linux-gnu
+# Hasil binary siap kirim ke POCO F4:
+# target/aarch64-unknown-linux-gnu/release/poco-panel
+```
+
+---
+
+## 3. Deploy di POCO F4 (Ubuntu 24.04 Droidspaces)
+
+1. Salin binary `poco-panel` (hasil `aarch64` dari GitHub Actions atau cross-compile) ke `~/poco-f4-homeserver/panel/poco-panel`, **atau** biarkan `install-panel.sh` mengompilasinya langsung di POCO F4 jika `cargo` sudah terpasang.
+2. Jalankan installer:
    ```bash
-   scp -P 2222 -r poco-f4-homeserver/panel server@poco-server:~/poco-panel
-   ```
-2. **Masuk lewat SSH dan jalankan skrip instalasi idempoten**:
-   ```bash
-   ssh -p 2222 server@poco-server
-   cd ~/poco-panel
+   cd ~/poco-f4-homeserver/panel
    chmod +x install-panel.sh
-   bash install-panel.sh
+   ./install-panel.sh
    ```
-   Skrip `install-panel.sh` akan otomatis:
-   - Membuat virtual environment `.venv` dan menginstall dependensi dari `requirements.txt`.
-   - Memasang unit systemd `/etc/systemd/system/poco-panel.service` (`127.0.0.1:7777`, user `server`).
-   - Membuat aturan sudoers terbatas `/etc/sudoers.d/poco-panel` (divalidasi dengan `visudo -cf`).
-   - Mengaktifkan & menjalankan `poco-panel.service`, lalu mengecek `http://127.0.0.1:7777/api/health`.
-
-3. **Verifikasi manual (opsional)**:
+3. Ekspos HTTPS privat lewat Tailscale Serve:
    ```bash
-   sudo systemctl status poco-panel --no-pager
-   curl -fsS http://127.0.0.1:7777/api/health
+   sudo tailscale serve --bg --https=7443 http://127.0.0.1:7777
+   tailscale serve status
    ```
+   Akses dari HP utama / laptop (Tailscale aktif): `https://poco-server.<tailnet-anda>.ts.net:7443`
 
 ---
 
-## Ekspos HTTPS Privat via Tailscale Serve
+## Keamanan
 
-Ekspos POCO Panel secara aman melalui HTTPS privat pada port `7443` (sehingga tidak bentrok dengan Hermes WebUI `:443`, 9Router `:8443`, dan Uptime Kuma `:9443`):
-
-```bash
-sudo tailscale serve --bg --https=7443 http://127.0.0.1:7777
-tailscale serve status
-```
-
-Setelah aktif, buka di browser HP utama atau laptop (dengan Tailscale menyala):
-
-```text
-https://poco-server.<tailnet>.ts.net:7443
-```
-
-> **Tip PWA:** Di browser HP utama (Chrome/Safari), pilih **Add to Home Screen** agar POCO Panel dapat dibuka layaknya aplikasi native layar penuh.
-
----
-
-## Catatan Keamanan
-
-- **Bind Lokal Saja (`127.0.0.1:7777`):** Panel tidak pernah mendengarkan antarmuka publik/Wi-Fi. Seluruh akses jarak jauh dienkripsi end-to-end melalui **Tailscale Serve HTTPS** (hanya perangkat di Tailnet Anda yang bisa membuka).
-- **Sudoers Berbasis Allowlist Ketat:** `/etc/sudoers.d/poco-panel` *tidak* memberikan `NOPASSWD: ALL`. Hak akses `server` hanya dibatasi pada `systemctl start|stop|restart` untuk 6 unit allowlisted (`hermes-webui`, `hermes-gateway`, `docker`, `tailscaled`, `ssh`, `cron`), baca/tulis `/proc/bypass_charging`, `/proc/fast_charge`, `/proc/ki_profile`, dan perintah `reboot`.
-- **Anti Command Injection:** Backend menjalankan perintah dengan argumen terpisah (`shell=False`), validasi allowlist ketat untuk unit/sumber log/aksi, serta konfirmasi eksplisit (`{"confirm": true}`) sebelum `reboot`.
-- **Kredensial Telegram Aman:** Token bot Telegram disimpan di `~/.config/poco-watchdog.env` (`chmod 600`) dan tidak pernah dikembalikan oleh endpoint `GET /api/power/config`.
-- **Proteksi Password Opsional:** Jika ingin lapisan login tambahan di atas Tailscale, buat file `/home/server/.config/poco-panel.env` (`chmod 600`):
+- Default hanya bind di `127.0.0.1:7777` (jangan pernah buka port `7777` ke publik lewat Cloudflare Tunnel/router).
+- Seluruh eksekusi perintah menggunakan `Command::new(...)` tanpa shell (`shell=False`) dengan *allowlist* ketat dan file `/etc/sudoers.d/poco-panel` terbatas (divalidasi `visudo -cf`).
+- Password login opsional dapat diaktifkan di `~/.config/poco-panel.env`:
   ```bash
-  printf 'POCO_PANEL_PASSWORD="GantiDenganPasswordKuatAnda"\n' > ~/.config/poco-panel.env
+  printf 'POCO_PANEL_PASSWORD="PasswordKuatAnda"\n' > ~/.config/poco-panel.env
   chmod 600 ~/.config/poco-panel.env
   sudo systemctl restart poco-panel
   ```
+- Jika ingin mengedit file `static/` di disk tanpa recompile binary, set `POCO_PANEL_STATIC_DIR=/path/ke/static`.
