@@ -1,6 +1,6 @@
 [package]
 name = "poco-panel"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2021"
 description = "Lightweight self-hosted Rust (Axum) Web Control Center for POCO F4 (munch) Home Server"
 

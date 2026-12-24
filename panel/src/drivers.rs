@@ -2153,9 +2153,18 @@ impl SystemDriver for LiveSystemDriver {
             });
         };
 
-        let current_exe = std::env::current_exe().map_err(|e| {
-            DriverError::Execution(format!("Gagal menentukan lokasi binary saat ini: {e}"))
-        })?;
+        let raw_exe = match std::env::var("POCO_PANEL_BIN") {
+            Ok(p) if !p.trim().is_empty() => PathBuf::from(p.trim()),
+            _ => std::env::current_exe().map_err(|e| {
+                DriverError::Execution(format!("Gagal menentukan lokasi binary saat ini: {e}"))
+            })?,
+        };
+        let raw_exe_str = raw_exe.to_string_lossy();
+        let current_exe = if let Some(cleaned) = raw_exe_str.strip_suffix(" (deleted)") {
+            PathBuf::from(cleaned)
+        } else {
+            raw_exe
+        };
         let new_path = current_exe.with_extension("new");
         let bak_path = current_exe.with_extension("bak");
         let new_path_str = new_path.to_string_lossy().to_string();
@@ -2250,13 +2259,15 @@ impl SystemDriver for LiveSystemDriver {
             });
         }
 
-        if let Err(e) = fs::copy(&current_exe, &bak_path) {
-            let _ = fs::remove_file(&new_path);
-            return Ok(UpdateApplyResponse {
-                ok: false,
-                output: format!("Gagal membuat backup binary lama (.bak): {e}"),
-                restarting: false,
-            });
+        if current_exe.exists() {
+            if let Err(e) = fs::copy(&current_exe, &bak_path) {
+                let _ = fs::remove_file(&new_path);
+                return Ok(UpdateApplyResponse {
+                    ok: false,
+                    output: format!("Gagal membuat backup binary lama (.bak): {e}"),
+                    restarting: false,
+                });
+            }
         }
 
         if let Err(e) = fs::rename(&new_path, &current_exe) {
@@ -2268,15 +2279,22 @@ impl SystemDriver for LiveSystemDriver {
             });
         }
 
-        // Schedule systemd restart slightly asynchronously so HTTP response completes cleanly
+        // Schedule systemd restart slightly asynchronously so HTTP response completes cleanly.
+        // Fall back to clean exit so systemd Restart=always launches the new binary even if
+        // sudoers does not include `systemctl restart poco-panel`.
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_millis(1200));
-            let _ = Command::new("sudo")
+            let restarted = Command::new("sudo")
                 .args(["-n", "systemctl", "restart", "poco-panel"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status();
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !restarted {
+                std::process::exit(0);
+            }
         });
 
         Ok(UpdateApplyResponse {

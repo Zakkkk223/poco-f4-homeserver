@@ -127,7 +127,8 @@ Cmnd_Alias POCO_PANEL_SYSTEMCTL = \\
     ${SYSTEMCTL_BIN} start ssh, ${SYSTEMCTL_BIN} stop ssh, ${SYSTEMCTL_BIN} restart ssh, \\
     ${SYSTEMCTL_BIN} start ssh.service, ${SYSTEMCTL_BIN} stop ssh.service, ${SYSTEMCTL_BIN} restart ssh.service, \\
     ${SYSTEMCTL_BIN} start cron, ${SYSTEMCTL_BIN} stop cron, ${SYSTEMCTL_BIN} restart cron, \\
-    ${SYSTEMCTL_BIN} start cron.service, ${SYSTEMCTL_BIN} stop cron.service, ${SYSTEMCTL_BIN} restart cron.service
+    ${SYSTEMCTL_BIN} start cron.service, ${SYSTEMCTL_BIN} stop cron.service, ${SYSTEMCTL_BIN} restart cron.service, \\
+    ${SYSTEMCTL_BIN} restart poco-panel, ${SYSTEMCTL_BIN} restart poco-panel.service
 
 Cmnd_Alias POCO_PANEL_PROC = \\
     ${CAT_BIN} /proc/bypass_charging, ${TEE_BIN} /proc/bypass_charging, \\
