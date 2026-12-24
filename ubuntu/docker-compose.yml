@@ -96,6 +96,9 @@ services:
       - TZ=Asia/Jakarta
       - GENERIC_TIMEZONE=Asia/Jakarta
       - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:-}
+      - N8N_HOST=${N8N_HOST:-localhost}
+      - WEBHOOK_URL=${WEBHOOK_URL:-}
+      - N8N_PROXY_HOPS=1
       - N8N_SECURE_COOKIE=false
       - N8N_DIAGNOSTICS_ENABLED=false
     volumes:
