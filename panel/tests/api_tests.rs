@@ -393,24 +393,30 @@ async fn test_optional_password_auth_flow() {
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 
-    // Correct password returns httponly cookie
+    // Correct password returns opaque httponly session cookie (NOT plaintext password)
     let (st, headers, _) = send_req(
         &app,
         Method::POST,
         "/api/auth/login",
         Some(json!({"password": "super-secret-pass"})),
-        &[],
+        &[("x-forwarded-proto", "https")],
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+    assert!(headers.get("content-security-policy").is_some());
+    assert!(headers.get("permissions-policy").is_some());
+    assert!(headers.get("strict-transport-security").is_some());
     let set_cookie = headers
         .get(header::SET_COOKIE)
         .unwrap()
         .to_str()
         .unwrap()
         .to_string();
-    assert!(set_cookie.contains("poco_panel_token=super-secret-pass"));
+    assert!(set_cookie.starts_with("poco_panel_token="));
+    assert!(!set_cookie.contains("super-secret-pass"));
     assert!(set_cookie.contains("HttpOnly"));
+    assert!(set_cookie.contains("SameSite=Lax"));
+    assert!(set_cookie.contains("Secure"));
 
     // Cookie unlocks protected endpoints
     let cookie_pair = set_cookie.split(';').next().unwrap();
@@ -424,7 +430,38 @@ async fn test_optional_password_auth_flow() {
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    // Header token also works
+    // Raw password in cookie is rejected (must be server-issued session token)
+    let (st, _, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/overview",
+        None,
+        &[("cookie", "poco_panel_token=super-secret-pass")],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Logout revokes session token immediately
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/auth/logout",
+        None,
+        &[("cookie", cookie_pair)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/overview",
+        None,
+        &[("cookie", cookie_pair)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Header token also works for scripted clients
     let (st, _, _) = send_req(
         &app,
         Method::GET,
@@ -986,3 +1023,57 @@ async fn test_terminal_websocket_auth_and_demo_shell() {
     std::env::remove_var("POCO_PANEL_PASSWORD");
 }
 
+#[tokio::test]
+async fn test_login_rate_limiting_and_csrf_protection() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::set_var("POCO_PANEL_PASSWORD", "super-secret-pass");
+    let app = demo_app();
+
+    // Cross-site & sibling same-site POST blocked by Fetch Metadata CSRF guard
+    for site in ["cross-site", "same-site"] {
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            "/api/auth/login",
+            Some(json!({"password": "super-secret-pass"})),
+            &[("sec-fetch-site", site)],
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "sec-fetch-site={site} must be 403");
+    }
+
+    // Mismatched Origin fallback blocked
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        Some(json!({"password": "super-secret-pass"})),
+        &[("host", "panel.tagihyuk.my.id"), ("origin", "https://evil.invalid")],
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 10 failed login attempts from same IP trigger 429 on 11th attempt
+    for _ in 0..10 {
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            "/api/auth/login",
+            Some(json!({"password": "wrong"})),
+            &[("cf-connecting-ip", "203.0.113.10"), ("sec-fetch-site", "same-origin")],
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+    }
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        Some(json!({"password": "super-secret-pass"})),
+        &[("cf-connecting-ip", "203.0.113.10"), ("sec-fetch-site", "same-origin")],
+    )
+    .await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+}
