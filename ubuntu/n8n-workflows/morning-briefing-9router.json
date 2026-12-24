@@ -1,0 +1,108 @@
+{
+  "name": "POCO F4 - Morning Briefing via 9Router",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * *"
+            }
+          ]
+        }
+      },
+      "id": "a1b2c3d4-1111-4000-8000-000000000001",
+      "name": "Setiap Pagi 07:00 WIB",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://9router:20128/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer GANTI_DENGAN_API_KEY_9ROUTER_ANDA"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'hermes-auto', temperature: 0.6, messages: [ { role: 'system', content: 'Kamu adalah asisten pribadi harian yang berjalan di POCO F4 Home Server. Tulis ringkasan pagi singkat, hangat, dan terstruktur dalam Bahasa Indonesia (maksimal 180 kata).' }, { role: 'user', content: 'Buat morning briefing untuk tanggal ' + $now.setZone('Asia/Jakarta').toFormat('cccc, dd LLLL yyyy') + ' (WIB). Sertakan: 1) Sapaan singkat, 2) 3 fokus produktivitas harian, 3) Pengingat cek kesehatan POCO F4 Home Server & backup harian, dan 4) 1 kalimat motivasi singkat.' } ] }) }}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "id": "a1b2c3d4-1111-4000-8000-000000000002",
+      "name": "Minta Ringkasan ke 9Router",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        500,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "GANTI_DENGAN_TELEGRAM_CHAT_ID_ANDA",
+        "text": "={{ '☀️ Morning Briefing (' + $now.setZone('Asia/Jakarta').toFormat('dd/MM/yyyy') + ')\\n\\n' + ($json.choices?.[0]?.message?.content || 'Gagal memuat respons dari 9Router.') }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "a1b2c3d4-1111-4000-8000-000000000003",
+      "name": "Kirim ke Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        760,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Setiap Pagi 07:00 WIB": {
+      "main": [
+        [
+          {
+            "node": "Minta Ringkasan ke 9Router",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Minta Ringkasan ke 9Router": {
+      "main": [
+        [
+          {
+            "node": "Kirim ke Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jakarta"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

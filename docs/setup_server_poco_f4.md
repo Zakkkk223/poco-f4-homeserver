@@ -7,11 +7,11 @@ Panduan ini adalah lanjutan langsung setelah Anda selesai melakukan flashing **L
 | Lapisan | Optimasi yang Dimasukkan | Manfaat |
 | :--- | :--- | :--- |
 | **Android & Kernel (`Ki-Kernel`)** | **Hardware Bypass Charging (45%–55%)**, matikan Fast Charge, CPU `Balanced`, **ZRAM ZSTD 3 GiB**, WakeLock, Anti-Doze, Anti-Phantom Process Killer, layar AMOLED redup/cepat mati | Aman dicolok 24/7 tanpa baterai kembung, berfungsi sebagai Mini UPS, anti *OOM Killer*, dan server tidak pernah tidur. |
-| **Linux & Jaringan (`Droidspaces`)** | **Ubuntu 24.04 LTS ARM64 (`systemd` PID 1)**, `Run at Boot`, **OpenSSH Key-Only** (port `2222`), zona waktu WIB, **Tailscale Serve HTTPS** (443, 7443, 8443, 9443) | 100% setara VPS/Mini PC, aman diakses dari 4G/5G di luar rumah tanpa buka port router. |
-| **Docker & Monitoring** | `iptables-legacy` (wajib kernel 4.19), **Docker Log Rotation** (`10MB x 3`), **Auto-Prune Mingguan**, **`9Router`** + **`Uptime Kuma`** dengan batas RAM | Storage UFS tidak penuh oleh log/image lama, status layanan terpantau 24/7. |
-| **AI Agent & WebUI** | **Hermes Agent (`hermes-gateway`)** + **`Hermes WebUI` ala Antigravity** (3-panel, riwayat chat bisa diklik kembali, file browser & terminal) via `systemd` | Pengalaman kontrol agent seperti Antigravity di browser HP utama (PWA *Add to Home Screen*) & laptop. |
-| **Web Control Panel (`POCO Panel`)** | **POCO Panel** (FastAPI + Vanilla PWA di `127.0.0.1:7777` via `poco-panel.service`, HTTPS Tailscale `:7443`, sudoers allowlist ketat) | Pantau CPU/RAM/ZRAM/suhu, kontrol *Bypass Charging* & `Ki-Profile`, kelola systemd/Docker, log langsung, dan backup dari browser HP/PC. |
-| **Maintenance Otomatis** | **Watchdog Suhu & Mati Lampu -> Alert Telegram** (tiap 10 menit) + **Backup Harian SQLite `9Router` & `~/.hermes`** via `rclone` (retensi 7 hari) | Langsung tahu jika HP kepanasan/mati listrik, dan memori/riwayat chat agent aman dari kerusakan storage. |
+| **Linux & Jaringan (`Droidspaces`)** | **Ubuntu 24.04 LTS ARM64 (`systemd` PID 1)**, `Run at Boot`, **OpenSSH Key-Only** (port `2222`), zona waktu WIB, **Tailscale Serve HTTPS** (`443`, `7443`, `8443`, `9443` + opsional `5443`, `3443`, `8243`, `8043`) | 100% setara VPS/Mini PC, aman diakses dari 4G/5G di luar rumah tanpa buka port router. |
+| **Docker, AI Ecosystem & Homelab** | `iptables-legacy` (wajib kernel 4.19), **Docker Log Rotation** (`10MB x 3`), **Auto-Prune Mingguan**, **`9Router`** + **`Uptime Kuma`** (`ai-net`), plus profile opsional **`hosting`** (`Caddy` + `Cloudflare Tunnel`), **`automation`** (`n8n`), & **`homelab`** (`AdGuard Home`, `Vaultwarden`, `Stirling PDF`) | Storage UFS tidak penuh oleh log/image lama, serta layanan AI & homelab aktif modular sesuai kebutuhan RAM. |
+| **AI Agent & WebUI** | **Hermes Agent (`hermes-gateway`)** + **`Hermes WebUI` ala Antigravity** (3-panel, riwayat chat bisa diklik kembali, penjelajah workspace & terminal) via `systemd` | Pengalaman kontrol agent seperti Antigravity di browser HP utama (PWA *Add to Home Screen*) & laptop. |
+| **Web Control Panel (`POCO Panel v2`)** | **POCO Panel v2** (**Rust / Axum single binary** ~6–12 MB RAM + Embedded PWA di `127.0.0.1:7777`, HTTPS Tailscale `:7443`): **Grafik 24 Jam**, **Web Terminal PTY**, **Tab Hosting (`Caddyfile`)**, & **Auto-Update GitHub** | Pantau tren CPU/RAM/ZRAM/suhu 24 jam, kontrol *Bypass Charging* & `Ki-Profile`, kelola systemd/Docker/Hosting, terminal langsung, dan backup dari browser HP/PC. |
+| **Maintenance Otomatis** | **Watchdog Suhu & Mati Lampu -> Alert Telegram** (tiap 10 menit) + **Backup Harian SQLite (`9Router`, `Vaultwarden`, `n8n`), `AdGuard Home`, & `~/.hermes`** via `rclone` (retensi 7 hari) | Langsung tahu jika HP kepanasan/mati listrik, dan seluruh memori agent, kredensial, serta database aman dari kerusakan storage. |
 
 ---
 
@@ -300,10 +300,15 @@ File [docker-compose.yml](../ubuntu/docker-compose.yml) sudah menyertakan layana
    # Jalankan seluruh stack termasuk Caddy + Cloudflare Tunnel
    docker compose --profile hosting up -d
    ```
-3. **Atur Routing Domain di [caddy/Caddyfile](../ubuntu/caddy/Caddyfile):**
+3. **Atur Routing Domain di [caddy/Caddyfile](../ubuntu/caddy/Caddyfile)** *(atau langsung edit melalui Tab **Hosting** di **POCO Panel v2**)*:
    - Taruh file web statis Anda di `ubuntu/sites/<nama-web>/` atau arahkan `reverse_proxy` ke container aplikasi publik Anda di network `public-edge`.
    - Reload Caddy tanpa downtime: `docker exec caddy caddy reload --config /etc/caddy/Caddyfile`.
-   - **Peringatan Keamanan:** Jangan pernah mengarahkan `Caddyfile` ke port privat `7777` (POCO Panel), `8787` (Hermes WebUI), `20128` (9Router), atau `3001` (Uptime Kuma).
+   - **Peringatan Keamanan:** Jangan pernah mengarahkan `Caddyfile` ke port privat `7777` (POCO Panel), `8787` (Hermes WebUI), `20128` (9Router), `3001` (Uptime Kuma), `5678` (n8n), `3000/3080` (AdGuard Home), `8222` (Vaultwarden), atau `8082` (Stirling PDF).
+
+### Tahap 4C (Opsional): Aktifkan AI Ecosystem (`automation`) & Layanan Homelab (`homelab`)
+Anda dapat menyalakan layanan tambahan secara modular kapan saja melalui profile Docker di [ubuntu/docker-compose.yml](../ubuntu/docker-compose.yml):
+- **AI Ecosystem (`--profile automation`):** `n8n` (terhubung langsung ke `http://9router:20128/v1` via network `ai-net`), template workflow Telegram, **Obsidian Second Brain** (`obsidian-sync.sh`), dan **Voice-to-Agent Whisper** (`voice-transcribe.sh`). Ikuti panduan lengkap di [ai_ecosystem_guide.md](ai_ecosystem_guide.md).
+- **Layanan Homelab Harian (`--profile homelab`):** `AdGuard Home` (DNS Ad-Blocker jaringan rumah), `Vaultwarden` (Password Manager Rust), dan `Stirling PDF` (Suite olah PDF lokal privat) lengkap dengan tabel estimasi RAM 8 GB. Ikuti panduan lengkap di [homelab_services_guide.md](homelab_services_guide.md).
 
 ---
 
@@ -370,9 +375,9 @@ sudo systemctl status hermes-webui
 
 ---
 
-## Tahap 5B: Pasang `POCO Panel` (Rust / Axum Web Control Center di `127.0.0.1:7777`)
+## Tahap 5B: Pasang `POCO Panel v2` (Rust / Axum Web Control Center di `127.0.0.1:7777`)
 
-**POCO Panel** adalah panel kontrol web super ringan berbasis **Rust (`Axum`) single binary (~6–12 MB RAM)** dengan frontend PWA tertanam langsung, untuk memantau CPU/RAM/ZRAM/suhu baterai, mengubah *Bypass Charging* & `Ki-Profile`, mengelola layanan systemd/Docker, melihat log langsung, dan memicu backup dari browser HP atau PC. Lihat detail lengkap di [panel/README.md](../panel/README.md).
+**POCO Panel v2** adalah panel kontrol web super ringan berbasis **Rust (`Axum`) single binary (~6–12 MB RAM)** dengan frontend PWA tertanam langsung (6 tab responsif desktop & mobile): **Ringkasan + Grafik Historis 24 Jam (SVG)**, **Daya & Kernel (`Ki-Kernel`)**, **Layanan (`systemd` & Docker)**, **Tab Hosting (Editor `Caddyfile` & Cloudflare Tunnel)**, **Web Terminal Interaktif (WebSocket PTY)**, serta **Sistem (Backup, Live Log, & Auto-Update Binary dari GitHub)**. Lihat detail lengkap di [panel/README.md](../panel/README.md).
 
 1. **Siapkan binary `aarch64` di POCO F4 (pilih salah satu):**
    - **Cara Paling Cepat (Tanpa Install Rust di HP):** Unduh artefak `poco-panel-linux-aarch64` dari tab **GitHub Actions** repositori Anda, lalu simpan sebagai `~/poco-f4-homeserver/panel/poco-panel` (`chmod +x`).
@@ -397,10 +402,11 @@ sudo systemctl status hermes-webui
 Jalankan di sesi SSH `server@poco-server`:
 
 ```bash
-# Port 443 (HTTPS utama) -> Hermes WebUI (ala Antigravity)
+# --- Layanan Inti (Wajib) ---
+# Port 443  (HTTPS utama) -> Hermes WebUI (ala Antigravity)
 sudo tailscale serve --bg --https=443 http://127.0.0.1:8787
 
-# Port 7443 (HTTPS) -> POCO Panel (Web Control Center Home Server)
+# Port 7443 (HTTPS) -> POCO Panel v2 (Web Control Center Home Server)
 sudo tailscale serve --bg --https=7443 http://127.0.0.1:7777
 
 # Port 8443 (HTTPS) -> Dashboard 9Router
@@ -409,15 +415,39 @@ sudo tailscale serve --bg --https=8443 http://127.0.0.1:20128
 # Port 9443 (HTTPS) -> Dashboard Monitoring Uptime Kuma
 sudo tailscale serve --bg --https=9443 http://127.0.0.1:3001
 
+# --- Layanan Opsional (Aktifkan sesuai profile Docker yang dijalankan) ---
+# Port 5443 (HTTPS) -> n8n (--profile automation)
+sudo tailscale serve --bg --https=5443 http://127.0.0.1:5678
+
+# Port 3443 (HTTPS) -> AdGuard Home (--profile homelab)
+sudo tailscale serve --bg --https=3443 http://127.0.0.1:3080
+
+# Port 8243 (HTTPS) -> Vaultwarden (--profile homelab)
+sudo tailscale serve --bg --https=8243 http://127.0.0.1:8222
+
+# Port 8043 (HTTPS) -> Stirling PDF (--profile homelab)
+sudo tailscale serve --bg --https=8043 http://127.0.0.1:8082
+
 # Lihat seluruh URL HTTPS aktif Anda
 tailscale serve status
 ```
+
+| Port Tailscale HTTPS | Layanan | Target Lokal | Profile / Unit |
+| :--- | :--- | :--- | :--- |
+| `:443` | **Hermes WebUI** | `127.0.0.1:8787` | `systemd` (`hermes-webui`) |
+| `:7443` | **POCO Panel v2** | `127.0.0.1:7777` | `systemd` (`poco-panel`) |
+| `:8443` | **9Router Dashboard** | `127.0.0.1:20128` | Docker default |
+| `:9443` | **Uptime Kuma** | `127.0.0.1:3001` | Docker default |
+| `:5443` | **n8n** | `127.0.0.1:5678` | Docker `--profile automation` |
+| `:3443` | **AdGuard Home** | `127.0.0.1:3080` | Docker `--profile homelab` |
+| `:8243` | **Vaultwarden** | `127.0.0.1:8222` | Docker `--profile homelab` |
+| `:8043` | **Stirling PDF** | `127.0.0.1:8082` | Docker `--profile homelab` |
 
 **Di HP Utama Anda (4G/5G / Luar Rumah):**
 1. Install aplikasi **Tailscale** dan login akun yang sama.
 2. Buka browser ke `https://poco-server.<tailnet-anda>.ts.net` -> pilih **Add to Home Screen** agar muncul sebagai aplikasi full-screen!
 3. Buka `https://poco-server.<tailnet-anda>.ts.net:9443` untuk membuat monitor HTTP di **Uptime Kuma** untuk:
-   - `9Router`: `http://127.0.0.1:20128/api/health` *(atau lewat host gateway jika monitor dari dalam container: `http://host.docker.internal:20128/api/health` / `http://9router:20128/api/health`)*
+   - `9Router`: `http://9router:20128/api/health` *(terhubung langsung via network `ai-net`)*
    - `Hermes WebUI`: tambahkan monitor HTTPS ke URL Tailscale WebUI Anda.
 
 ---
@@ -499,80 +529,19 @@ fi
 EOF
 ```
 
-### 2. Pasang Skrip Backup Harian (`~/.hermes` + SQLite `9Router` + `rclone`)
-Pasang skrip [backup-homeserver.sh](../ubuntu/scripts/backup-homeserver.sh):
+### 2. Pasang Skrip Backup Harian (`~/.hermes`, `9Router`, `Vaultwarden`, `n8n`, `AdGuard Home` + `rclone`)
+Salin skrip lengkap [backup-homeserver.sh](../ubuntu/scripts/backup-homeserver.sh) langsung dari repositori (otomatis melakukan snapshot aman SQLite untuk `9Router`, `Vaultwarden`, dan `n8n`, serta menyalin `~/.hermes` dan `AdGuardHome.yaml` bila tersedia):
 ```bash
-cat <<'EOF' > ~/scripts/backup-homeserver.sh
-#!/usr/bin/env bash
-set -euo pipefail
-
-BACKUP_DIR="${HOME}/backups"
-STAMP="$(date +%Y%m%d-%H%M%S)"
-WORK_DIR="${BACKUP_DIR}/tmp-${STAMP}"
-ARCHIVE="${BACKUP_DIR}/poco-homeserver-${STAMP}.tar.gz"
-RCLONE_REMOTE="${RCLONE_REMOTE:-gdrive:poco-f4-backups}"
-KEEP_DAYS=7
-
-mkdir -p "${BACKUP_DIR}" "${WORK_DIR}"
-trap 'rm -rf "${WORK_DIR}"' EXIT
-
-echo "[$(date)] Memulai backup POCO F4 Home Server..."
-
-ROUTER_DATA_DIR=""
-for candidate in "${HOME}/poco-f4-homeserver/ubuntu/9router-data" "${HOME}/stacks/homeserver/9router-data"; do
-    if [ -d "${candidate}" ]; then
-        ROUTER_DATA_DIR="${candidate}"
-        break
-    fi
-done
-
-if [ -n "${ROUTER_DATA_DIR}" ]; then
-    ROUTER_DB="${ROUTER_DATA_DIR}/db/data.sqlite"
-    if [ -f "${ROUTER_DB}" ]; then
-        sqlite3 "${ROUTER_DB}" ".backup '${WORK_DIR}/9router-data.sqlite'"
-        echo " - Database SQLite 9Router berhasil di-snapshot (${ROUTER_DB})."
-    else
-        cp -a "${ROUTER_DATA_DIR}" "${WORK_DIR}/9router-data"
-        echo " - Direktori 9router-data berhasil disalin (${ROUTER_DATA_DIR})."
-    fi
-fi
-
-if [ -d "${HOME}/.hermes" ]; then
-    tar -cf - -C "${HOME}" --exclude='.hermes/logs/*' .hermes | tar -xf - -C "${WORK_DIR}"
-    echo " - Data ~/.hermes berhasil disalin."
-fi
-
-tar -czf "${ARCHIVE}" -C "${WORK_DIR}" .
-echo " - Arsip dibuat: ${ARCHIVE} ($(du -h "${ARCHIVE}" | cut -f1))"
-
-REMOTE_NAME="${RCLONE_REMOTE%%:*}"
-if command -v rclone >/dev/null 2>&1 && rclone listremotes 2>/dev/null | grep -q "^${REMOTE_NAME}:$"; then
-    rclone copy "${ARCHIVE}" "${RCLONE_REMOTE}" --transfers 1
-    rclone delete "${RCLONE_REMOTE}" --min-age "${KEEP_DAYS}d"
-    echo " - Upload rclone ke '${RCLONE_REMOTE}' selesai."
-else
-    echo " - Remote rclone '${REMOTE_NAME}:' belum dikonfigurasi; backup tersimpan lokal."
-fi
-
-find "${BACKUP_DIR}" -maxdepth 1 -name 'poco-homeserver-*.tar.gz' -mtime +"${KEEP_DAYS}" -delete
-echo "[$(date)] Backup selesai."
-EOF
+cp ~/poco-f4-homeserver/ubuntu/scripts/backup-homeserver.sh ~/scripts/backup-homeserver.sh
+chmod +x ~/scripts/backup-homeserver.sh
 ```
-*(Opsional untuk upload otomatis ke Google Drive: jalankan `rclone config`, buat remote bernama `gdrive` -> pilih Google Drive).*
+*(Opsional untuk upload otomatis ke Google Drive: jalankan `rclone config`, buat remote bernama `gdrive` -> pilih Google Drive. Untuk otomatisasi tambahan **Obsidian Second Brain** dan **Voice-to-Agent**, lihat [ai_ecosystem_guide.md](ai_ecosystem_guide.md)).*
 
 ### 3. Pasang Skrip Pemeliharaan Mingguan Docker
 Pasang skrip [docker-maintenance.sh](../ubuntu/scripts/docker-maintenance.sh):
 ```bash
-cat <<'EOF' > ~/scripts/docker-maintenance.sh
-#!/usr/bin/env bash
-set -euo pipefail
-
-echo "[$(date)] Membersihkan image dan cache Docker yang tidak terpakai..."
-docker image prune -f
-docker builder prune -f --keep-storage=500MB
-df -h /
-echo "[$(date)] Pemeliharaan Docker selesai."
-EOF
+cp ~/poco-f4-homeserver/ubuntu/scripts/docker-maintenance.sh ~/scripts/docker-maintenance.sh
+chmod +x ~/scripts/docker-maintenance.sh
 ```
 
 ### 4. Beri Izin Eksekusi & Daftarkan ke `cron`
@@ -582,7 +551,7 @@ chmod +x ~/scripts/*.sh
 (crontab -l 2>/dev/null; cat <<'EOF'
 # Cek suhu & status listrik setiap 10 menit
 */10 * * * * /home/server/scripts/battery-watchdog.sh
-# Backup otomatis ~/.hermes & SQLite 9Router setiap hari jam 03:00 WIB
+# Backup otomatis ~/.hermes, SQLite 9Router/Vaultwarden/n8n, & AdGuard Home setiap hari jam 03:00 WIB
 0 3 * * * /home/server/scripts/backup-homeserver.sh >> /home/server/logs/backup.log 2>&1
 # Bersihkan cache & image Docker lama setiap Minggu jam 04:00 WIB
 0 4 * * 0 /home/server/scripts/docker-maintenance.sh >> /home/server/logs/docker-maintenance.log 2>&1
@@ -622,6 +591,6 @@ hermes doctor
 
 **Tes Lapangan Wajib:**
 - [ ] **Tes Riwayat Chat:** Buat 2 sesi berbeda di **Hermes WebUI**, klik kembali sesi pertama -> riwayat muncul utuh dan bisa dilanjutkan.
-- [ ] **Tes POCO Panel:** Buka `https://poco-server.<tailnet>.ts.net:7443` -> pastikan telemetri CPU/RAM/baterai tampil, sakelar *Bypass Charging* & `Ki-Profile` merespons, dan daftar layanan systemd/Docker termuat normal.
+- [ ] **Tes POCO Panel v2:** Buka `https://poco-server.<tailnet>.ts.net:7443` -> pastikan telemetri & **Grafik 24 Jam** tampil, sakelar *Bypass Charging* & `Ki-Profile` merespons, Tab **Hosting** memuat `Caddyfile`, dan Tab **Terminal** tersambung via WebSocket.
 - [ ] **Tes Luar Wi-Fi (4G/5G):** Matikan Wi-Fi di HP utama, nyalakan Tailscale, buka `https://poco-server.<tailnet>.ts.net` -> kirim pesan ke Hermes Agent.
 - [ ] **Tes Cold Reboot:** Reboot POCO F4, biarkan layar mati 2 menit tanpa disentuh -> pastikan WebUI, POCO Panel, 9Router, ZRAM, dan Bypass Charging semuanya otomatis aktif kembali!

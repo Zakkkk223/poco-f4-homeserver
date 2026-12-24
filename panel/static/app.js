@@ -1,21 +1,40 @@
 /* ==========================================================================
-   POCO Panel — Vanilla ES6 Frontend Controller
-   Zero-build PWA for POCO F4 munch Android Home Server
+   POCO Panel v2 — Vanilla ES6 Frontend Controller
+   Zero-build Offline PWA for POCO F4 munch Android Home Server
    ========================================================================== */
 
 (() => {
   'use strict';
 
   const POLL_INTERVAL_MS = 3000;
+  const HISTORY_POLL_MS = 60000;
+  const TERMINAL_MAX_CHARS = 120000;
+
   const LOG_SOURCES = new Set([
     'hermes-webui',
     'hermes-gateway',
     '9router',
     'uptime-kuma',
+    'caddy',
+    'cloudflared',
+    'n8n',
+    'adguardhome',
+    'vaultwarden',
+    'stirling-pdf',
     'backup',
     'docker-maintenance',
     'poco-panel',
   ]);
+
+  const QUICK_LINK_ENTRIES = [
+    { key: 'hermes_webui', label: 'URL Hermes WebUI', anchorId: 'link-hermes-webui', displayId: 'url-display-hermes', inputId: 'input-url-hermes', portSuffix: '' },
+    { key: 'nine_router', label: 'URL 9Router Dashboard', anchorId: 'link-nine-router', displayId: 'url-display-ninerouter', inputId: 'input-url-ninerouter', portSuffix: ':8443' },
+    { key: 'uptime_kuma', label: 'URL Uptime Kuma', anchorId: 'link-uptime-kuma', displayId: 'url-display-uptimekuma', inputId: 'input-url-uptimekuma', portSuffix: ':9443' },
+    { key: 'n8n', label: 'URL n8n', anchorId: 'link-n8n', displayId: 'url-display-n8n', inputId: 'input-url-n8n', portSuffix: ':5443' },
+    { key: 'adguard', label: 'URL AdGuard Home', anchorId: 'link-adguard', displayId: 'url-display-adguard', inputId: 'input-url-adguard', portSuffix: ':3443' },
+    { key: 'vaultwarden', label: 'URL Vaultwarden', anchorId: 'link-vaultwarden', displayId: 'url-display-vaultwarden', inputId: 'input-url-vaultwarden', portSuffix: ':8243' },
+    { key: 'stirling_pdf', label: 'URL Stirling PDF', anchorId: 'link-stirling-pdf', displayId: 'url-display-stirling-pdf', inputId: 'input-url-stirling-pdf', portSuffix: ':8043' },
+  ];
 
   const PROFILE_LABELS = {
     0: 'Hemat Daya',
@@ -23,19 +42,47 @@
     2: 'Performa',
   };
 
+  const VALID_VIEWS = new Set([
+    'overview',
+    'power',
+    'services',
+    'hosting',
+    'terminal',
+    'maintenance',
+  ]);
+
   const state = {
     activeView: 'overview',
     authenticated: true,
     authRequired: false,
     overview: null,
+    historyRange: '24h',
+    historyLastFetch: 0,
     powerConfigLoaded: false,
     servicesLoaded: false,
+    hostingLoaded: false,
+    hostingStatus: null,
+    caddyfileOriginal: '',
+    caddyfileDirty: false,
     maintenanceLoaded: false,
+    updateInfo: null,
+    currentVersion: '',
     linksEditorOpen: false,
     pollTimer: null,
     overviewInFlight: false,
     isDisconnected: false,
     busyPowerControl: false,
+    terminal: {
+      ws: null,
+      connId: 0,
+      connected: false,
+      connecting: false,
+      history: [],
+      historyIdx: -1,
+      draft: '',
+      pendingCmds: [],
+      buffer: '',
+    },
   };
 
   /* ------------------------------------------------------------------------
@@ -101,6 +148,17 @@
     });
   }
 
+  function formatShortTime(isoStr) {
+    if (!isoStr) return '--:--';
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return '--:--';
+    return d.toLocaleTimeString('id-ID', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+  }
+
   function nowTimeLabel() {
     return new Date().toLocaleTimeString('id-ID', {
       hour: '2-digit',
@@ -136,6 +194,12 @@
     if (typeof payload.message === 'string') return payload.message;
     if (typeof payload.error === 'string') return payload.error;
     return fallback;
+  }
+
+  function showFormError(el, msg) {
+    if (!el) return;
+    el.textContent = msg;
+    el.hidden = false;
   }
 
   /* ------------------------------------------------------------------------
@@ -219,7 +283,7 @@
     let response;
     try {
       response = await fetch(url, fetchOpts);
-    } catch (err) {
+    } catch (_) {
       throw new Error('Tidak dapat terhubung ke server POCO Panel.');
     }
 
@@ -330,8 +394,6 @@
   /* ------------------------------------------------------------------------
      Navigation & View Switching
      ------------------------------------------------------------------------ */
-  const VALID_VIEWS = new Set(['overview', 'power', 'services', 'maintenance']);
-
   function switchView(viewName, updateHash = true) {
     if (!VALID_VIEWS.has(viewName)) viewName = 'overview';
     state.activeView = viewName;
@@ -357,14 +419,22 @@
     // Trigger relevant data fetches on tab entry
     if (viewName === 'overview') {
       fetchOverview();
+      if (Date.now() - state.historyLastFetch > HISTORY_POLL_MS || state.historyLastFetch === 0) {
+        fetchHistory(state.historyRange);
+      }
     } else if (viewName === 'power') {
       fetchOverview();
       if (!state.powerConfigLoaded) fetchPowerConfig();
     } else if (viewName === 'services') {
       fetchServices();
+    } else if (viewName === 'hosting') {
+      fetchHostingStatus(false);
+    } else if (viewName === 'terminal') {
+      ensureTerminalConnected();
     } else if (viewName === 'maintenance') {
       fetchBackups();
       fetchLogs();
+      fetchHealthVersion();
     }
   }
 
@@ -397,7 +467,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     Renderers: Overview & Power Telemetry
+     Renderers: Overview, 24h SVG Charts, & Power Telemetry
      ------------------------------------------------------------------------ */
   function renderBatterySection(battery) {
     if (!battery) return;
@@ -489,13 +559,7 @@
   function renderQuickLinks(links) {
     if (!links) return;
 
-    const entries = [
-      { key: 'hermes_webui', anchorId: 'link-hermes-webui', displayId: 'url-display-hermes', inputId: 'input-url-hermes' },
-      { key: 'nine_router', anchorId: 'link-nine-router', displayId: 'url-display-ninerouter', inputId: 'input-url-ninerouter' },
-      { key: 'uptime_kuma', anchorId: 'link-uptime-kuma', displayId: 'url-display-uptimekuma', inputId: 'input-url-uptimekuma' },
-    ];
-
-    entries.forEach(({ key, anchorId, displayId, inputId }) => {
+    QUICK_LINK_ENTRIES.forEach(({ key, anchorId, displayId, inputId }) => {
       const rawUrl = links[key] || '';
       const validUrl = safeHttpUrl(rawUrl);
       const anchor = $(anchorId);
@@ -613,6 +677,207 @@
   }
 
   /* ------------------------------------------------------------------------
+     24-Hour Historical SVG Charts (Zero External Library)
+     ------------------------------------------------------------------------ */
+  function renderSingleChart({ containerId, latestId, minId, avgId, maxId, gradId, points, accessor, color, unit, clampPercent }) {
+    const container = $(containerId);
+    if (!container) return;
+
+    const validPoints = (Array.isArray(points) ? points : [])
+      .map((pt) => ({ ts: pt.ts, val: Number(accessor(pt)) }))
+      .filter((pt) => !Number.isNaN(pt.val));
+
+    if (validPoints.length === 0) {
+      container.innerHTML = '<div class="chart-empty">Belum ada data historis</div>';
+      setText(latestId, `--${unit}`);
+      setText(minId, '--');
+      setText(avgId, '--');
+      setText(maxId, '--');
+      return;
+    }
+
+    const vals = validPoints.map((p) => p.val);
+    const minVal = Math.min(...vals);
+    const maxVal = Math.max(...vals);
+    const avgVal = vals.reduce((acc, v) => acc + v, 0) / vals.length;
+    const latestVal = vals[vals.length - 1];
+
+    setText(latestId, `${latestVal.toFixed(1)}${unit}`);
+    setText(minId, `${minVal.toFixed(1)}${unit}`);
+    setText(avgId, `${avgVal.toFixed(1)}${unit}`);
+    setText(maxId, `${maxVal.toFixed(1)}${unit}`);
+
+    // Compute clean Y-axis range
+    let yMin;
+    let yMax;
+    const span = maxVal - minVal;
+    if (span < 0.8) {
+      const pad = clampPercent ? 4 : 1.5;
+      yMin = minVal - pad;
+      yMax = maxVal + pad;
+    } else {
+      const pad = span * 0.16;
+      yMin = minVal - pad;
+      yMax = maxVal + pad;
+    }
+    if (clampPercent) {
+      yMin = Math.max(0, yMin);
+      yMax = Math.min(100, Math.max(yMin + 4, yMax));
+    }
+    const yMid = (yMin + yMax) / 2;
+
+    const width = 320;
+    const height = 112;
+    const padLeft = 36;
+    const padRight = 8;
+    const padTop = 10;
+    const padBottom = 22;
+    const plotW = width - padLeft - padRight;
+    const plotH = height - padTop - padBottom;
+    const yBottom = padTop + plotH;
+
+    const mapY = (v) => {
+      const norm = (v - yMin) / (yMax - yMin || 1);
+      return padTop + plotH * (1 - Math.max(0, Math.min(1, norm)));
+    };
+
+    const coords = [];
+    if (validPoints.length === 1) {
+      const y = mapY(validPoints[0].val);
+      coords.push([padLeft, y]);
+      coords.push([padLeft + plotW, y]);
+    } else {
+      const denom = validPoints.length - 1;
+      for (let i = 0; i < validPoints.length; i += 1) {
+        const x = padLeft + (plotW * i) / denom;
+        const y = mapY(validPoints[i].val);
+        coords.push([x, y]);
+      }
+    }
+
+    const linePath = coords
+      .map(([x, y], idx) => `${idx === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`)
+      .join(' ');
+    const firstX = coords[0][0].toFixed(1);
+    const lastX = coords[coords.length - 1][0].toFixed(1);
+    const lastY = coords[coords.length - 1][1].toFixed(1);
+    const areaPath = `${linePath} L${lastX},${yBottom.toFixed(1)} L${firstX},${yBottom.toFixed(1)} Z`;
+
+    const startLabel = formatShortTime(validPoints[0].ts);
+    const midLabel = formatShortTime(validPoints[Math.floor(validPoints.length / 2)].ts);
+    const endLabel = formatShortTime(validPoints[validPoints.length - 1].ts);
+
+    const fmtAxis = (v) => (clampPercent ? `${Math.round(v)}%` : `${v.toFixed(1)}°`);
+
+    const svgHtml = [
+      `<svg class="chart-svg" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">`,
+      `<defs>`,
+      `<linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">`,
+      `<stop offset="0%" stop-color="${color}" stop-opacity="0.24"/>`,
+      `<stop offset="100%" stop-color="${color}" stop-opacity="0.01"/>`,
+      `</linearGradient>`,
+      `</defs>`,
+      // Subtle horizontal reference lines
+      `<line x1="${padLeft}" y1="${padTop}" x2="${padLeft + plotW}" y2="${padTop}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>`,
+      `<line x1="${padLeft}" y1="${(padTop + plotH / 2).toFixed(1)}" x2="${padLeft + plotW}" y2="${(padTop + plotH / 2).toFixed(1)}" stroke="rgba(255,255,255,0.05)" stroke-dasharray="2 3" stroke-width="1"/>`,
+      `<line x1="${padLeft}" y1="${yBottom}" x2="${padLeft + plotW}" y2="${yBottom}" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>`,
+      // Y-axis tick labels
+      `<text x="${padLeft - 5}" y="${padTop + 3}" text-anchor="end" font-family="var(--font-mono)" font-size="8.5" fill="#6B7280">${fmtAxis(yMax)}</text>`,
+      `<text x="${padLeft - 5}" y="${(padTop + plotH / 2 + 3).toFixed(1)}" text-anchor="end" font-family="var(--font-mono)" font-size="8.5" fill="#6B7280">${fmtAxis(yMid)}</text>`,
+      `<text x="${padLeft - 5}" y="${yBottom + 3}" text-anchor="end" font-family="var(--font-mono)" font-size="8.5" fill="#6B7280">${fmtAxis(yMin)}</text>`,
+      // X-axis time labels
+      `<text x="${padLeft}" y="${height - 4}" text-anchor="start" font-family="var(--font-mono)" font-size="8.5" fill="#6B7280">${startLabel}</text>`,
+      `<text x="${(padLeft + plotW / 2).toFixed(1)}" y="${height - 4}" text-anchor="middle" font-family="var(--font-mono)" font-size="8.5" fill="#6B7280">${midLabel}</text>`,
+      `<text x="${padLeft + plotW}" y="${height - 4}" text-anchor="end" font-family="var(--font-mono)" font-size="8.5" fill="#6B7280">${endLabel}</text>`,
+      // Area & line geometry
+      `<path d="${areaPath}" fill="url(#${gradId})"/>`,
+      `<path d="${linePath}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`,
+      `<circle cx="${lastX}" cy="${lastY}" r="3" fill="${color}" stroke="#181B1F" stroke-width="1.5"/>`,
+      `</svg>`,
+    ].join('');
+
+    container.innerHTML = svgHtml;
+  }
+
+  function renderHistoryCharts(data) {
+    const points = Array.isArray(data?.points) ? data.points : [];
+    const rangeLabel = data?.range === '1h' ? '1 jam terakhir' : data?.range === '6h' ? '6 jam terakhir' : '24 jam terakhir';
+    setText(
+      'history-meta-text',
+      points.length > 0
+        ? `Riwayat suhu baterai, CPU, dan RAM (${points.length} titik · ${rangeLabel}).`
+        : `Riwayat suhu baterai, beban CPU, dan penggunaan RAM (${rangeLabel}).`
+    );
+
+    renderSingleChart({
+      containerId: 'chart-temp-svg',
+      latestId: 'chart-temp-latest',
+      minId: 'chart-temp-min',
+      avgId: 'chart-temp-avg',
+      maxId: 'chart-temp-max',
+      gradId: 'grad-temp',
+      points,
+      accessor: (p) => p.temp_c,
+      color: '#F59E0B',
+      unit: '°C',
+      clampPercent: false,
+    });
+
+    renderSingleChart({
+      containerId: 'chart-cpu-svg',
+      latestId: 'chart-cpu-latest',
+      minId: 'chart-cpu-min',
+      avgId: 'chart-cpu-avg',
+      maxId: 'chart-cpu-max',
+      gradId: 'grad-cpu',
+      points,
+      accessor: (p) => p.cpu_percent,
+      color: '#38BDF8',
+      unit: '%',
+      clampPercent: true,
+    });
+
+    renderSingleChart({
+      containerId: 'chart-ram-svg',
+      latestId: 'chart-ram-latest',
+      minId: 'chart-ram-min',
+      avgId: 'chart-ram-avg',
+      maxId: 'chart-ram-max',
+      gradId: 'grad-ram',
+      points,
+      accessor: (p) => p.ram_percent,
+      color: '#22C55E',
+      unit: '%',
+      clampPercent: true,
+    });
+  }
+
+  async function fetchHistory(range = state.historyRange) {
+    if (state.authRequired && !state.authenticated) return;
+    const validRange = range === '1h' || range === '6h' || range === '24h' ? range : '24h';
+    state.historyRange = validRange;
+
+    ['1h', '6h', '24h'].forEach((r) => {
+      const btn = $(`btn-range-${r}`);
+      if (btn) {
+        const selected = r === validRange;
+        btn.classList.toggle('is-selected', selected);
+        btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+      }
+    });
+
+    try {
+      const data = await apiRequest(`/api/metrics/history?range=${encodeURIComponent(validRange)}`);
+      state.historyLastFetch = Date.now();
+      renderHistoryCharts(data);
+    } catch (err) {
+      if (!state.authRequired || state.authenticated) {
+        showToast(err.message || 'Gagal memuat riwayat metrik 24 jam.', 'error');
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------------
      Quick Launch Links Editor
      ------------------------------------------------------------------------ */
   function toggleLinksEditor(forceState) {
@@ -631,9 +896,10 @@
     if (nextOpen && state.overview?.links) {
       const l = state.overview.links;
       if ($('input-tailnet-host')) $('input-tailnet-host').value = l.tailnet_host || '';
-      if ($('input-url-hermes')) $('input-url-hermes').value = l.hermes_webui || '';
-      if ($('input-url-ninerouter')) $('input-url-ninerouter').value = l.nine_router || '';
-      if ($('input-url-uptimekuma')) $('input-url-uptimekuma').value = l.uptime_kuma || '';
+      QUICK_LINK_ENTRIES.forEach(({ key, inputId }) => {
+        const inp = $(inputId);
+        if (inp) inp.value = l[key] || '';
+      });
     }
   }
 
@@ -645,10 +911,11 @@
       hostInput?.focus();
       return;
     }
-    if ($('input-url-hermes')) $('input-url-hermes').value = `https://${rawHost}`;
-    if ($('input-url-ninerouter')) $('input-url-ninerouter').value = `https://${rawHost}:8443`;
-    if ($('input-url-uptimekuma')) $('input-url-uptimekuma').value = `https://${rawHost}:9443`;
-    showToast('URL Tailnet diisi otomatis berdasarkan host.', 'info');
+    QUICK_LINK_ENTRIES.forEach(({ inputId, portSuffix }) => {
+      const inp = $(inputId);
+      if (inp) inp.value = `https://${rawHost}${portSuffix}`;
+    });
+    showToast('Semua URL Tailnet diisi otomatis berdasarkan host.', 'info');
   }
 
   async function handleSaveLinks(event) {
@@ -658,35 +925,22 @@
     if (errEl) errEl.hidden = true;
 
     const rawTailnet = ($('input-tailnet-host')?.value || '').trim();
-    const rawHermes = ($('input-url-hermes')?.value || '').trim();
-    const rawNineRouter = ($('input-url-ninerouter')?.value || '').trim();
-    const rawUptimeKuma = ($('input-url-uptimekuma')?.value || '').trim();
+    const payload = {};
+    if (rawTailnet) payload.tailnet_host = rawTailnet;
 
-    for (const [label, val] of [
-      ['URL Hermes WebUI', rawHermes],
-      ['URL 9Router Dashboard', rawNineRouter],
-      ['URL Uptime Kuma', rawUptimeKuma],
-    ]) {
+    for (const { key, label, inputId } of QUICK_LINK_ENTRIES) {
+      const val = ($(inputId)?.value || '').trim();
       if (val && !safeHttpUrl(val)) {
-        if (errEl) {
-          errEl.textContent = `${label} harus diawali http:// atau https://`;
-          errEl.hidden = false;
-        }
+        showFormError(errEl, `${label} harus diawali http:// atau https://`);
         return;
+      }
+      if (val) {
+        payload[key] = val;
       }
     }
 
-    const payload = {};
-    if (rawTailnet) payload.tailnet_host = rawTailnet;
-    if (rawHermes) payload.hermes_webui = rawHermes;
-    if (rawNineRouter) payload.nine_router = rawNineRouter;
-    if (rawUptimeKuma) payload.uptime_kuma = rawUptimeKuma;
-
     if (Object.keys(payload).length === 0) {
-      if (errEl) {
-        errEl.textContent = 'Isi minimal satu field Host Tailnet atau URL layanan.';
-        errEl.hidden = false;
-      }
+      showFormError(errEl, 'Isi minimal satu field Host Tailnet atau URL layanan.');
       return;
     }
 
@@ -700,10 +954,7 @@
       toggleLinksEditor(false);
       showToast('URL akses cepat berhasil disimpan.', 'success');
     } catch (err) {
-      if (errEl) {
-        errEl.textContent = err.message;
-        errEl.hidden = false;
-      }
+      showFormError(errEl, err.message);
       showToast(err.message, 'error');
     } finally {
       if (saveBtn) saveBtn.disabled = false;
@@ -890,12 +1141,6 @@
     }
   }
 
-  function showFormError(el, msg) {
-    if (!el) return;
-    el.textContent = msg;
-    el.hidden = false;
-  }
-
   /* ------------------------------------------------------------------------
      Services & Docker View
      ------------------------------------------------------------------------ */
@@ -903,6 +1148,16 @@
     if (LOG_SOURCES.has(unitName)) return unitName;
     if (unitName === 'docker') return 'docker-maintenance';
     return null;
+  }
+
+  function createActionBtn(id, label, className, onClick) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = id;
+    btn.className = className;
+    btn.textContent = label;
+    btn.addEventListener('click', onClick);
+    return btn;
   }
 
   function renderSystemdTable(units) {
@@ -922,7 +1177,6 @@
     units.forEach((unit) => {
       const tr = document.createElement('tr');
 
-      // Name + description cell
       const tdName = document.createElement('td');
       tdName.className = 'cell-primary';
       const nameWrap = document.createElement('div');
@@ -946,7 +1200,6 @@
       if (unit.description) nameWrap.appendChild(desc);
       tdName.appendChild(nameWrap);
 
-      // Status cell
       const tdStatus = document.createElement('td');
       tdStatus.setAttribute('data-label', 'Status');
       const statusWrap = document.createElement('span');
@@ -960,13 +1213,11 @@
       statusWrap.appendChild(stText);
       tdStatus.appendChild(statusWrap);
 
-      // Memory cell
       const tdMem = document.createElement('td');
       tdMem.setAttribute('data-label', 'Memori');
       tdMem.className = 'mono';
       tdMem.textContent = unit.memory_mb > 0 ? `${Number(unit.memory_mb).toFixed(1)} MB` : '0.0 MB';
 
-      // Actions cell
       const tdActions = document.createElement('td');
       tdActions.className = 'cell-actions';
       const actions = document.createElement('div');
@@ -1027,7 +1278,6 @@
       const tr = document.createElement('tr');
       const isRunning = String(ctr.state || '').toLowerCase() === 'running';
 
-      // Name + image
       const tdName = document.createElement('td');
       tdName.className = 'cell-primary';
       const nameWrap = document.createElement('div');
@@ -1042,7 +1292,6 @@
       nameWrap.appendChild(img);
       tdName.appendChild(nameWrap);
 
-      // Status
       const tdStatus = document.createElement('td');
       tdStatus.setAttribute('data-label', 'Status');
       const statusWrap = document.createElement('span');
@@ -1055,13 +1304,11 @@
       statusWrap.appendChild(stText);
       tdStatus.appendChild(statusWrap);
 
-      // Ports
       const tdPorts = document.createElement('td');
       tdPorts.setAttribute('data-label', 'Port');
       tdPorts.className = 'mono';
       tdPorts.textContent = ctr.ports || '--';
 
-      // Actions
       const tdActions = document.createElement('td');
       tdActions.className = 'cell-actions';
       const actions = document.createElement('div');
@@ -1103,16 +1350,6 @@
     });
   }
 
-  function createActionBtn(id, label, className, onClick) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.id = id;
-    btn.className = className;
-    btn.textContent = label;
-    btn.addEventListener('click', onClick);
-    return btn;
-  }
-
   async function fetchServices() {
     try {
       const data = await apiRequest('/api/services');
@@ -1149,7 +1386,498 @@
   }
 
   /* ------------------------------------------------------------------------
-     Backup, Logs & Maintenance Actions
+     Hosting & Tunnel View (#view-hosting)
+     ------------------------------------------------------------------------ */
+  function renderHostingStatus(data, forceEditorSync = false) {
+    if (!data) return;
+    state.hostingStatus = data;
+    state.hostingLoaded = true;
+    updateDemoModeVisibility(data.mode);
+
+    const caddyRunning = Boolean(data.caddy?.running);
+    const cfRunning = Boolean(data.cloudflared?.running);
+    const tokenConfigured = Boolean(data.tunnel_configured);
+
+    const caddyDot = $('hosting-caddy-dot');
+    const caddyBadge = $('hosting-caddy-badge');
+    if (caddyDot) caddyDot.className = `status-dot ${caddyRunning ? 'status-dot--emerald' : 'status-dot--red'}`;
+    if (caddyBadge) {
+      caddyBadge.textContent = caddyRunning ? 'Berjalan' : 'Berhenti';
+      caddyBadge.className = `badge ${caddyRunning ? 'badge--emerald' : 'badge--red'}`;
+    }
+    setText('hosting-caddy-status', data.caddy?.status || (caddyRunning ? 'Running' : 'Stopped'));
+
+    const cfDot = $('hosting-cf-dot');
+    const cfBadge = $('hosting-cf-badge');
+    if (cfDot) cfDot.className = `status-dot ${cfRunning ? 'status-dot--emerald' : 'status-dot--red'}`;
+    if (cfBadge) {
+      cfBadge.textContent = cfRunning ? 'Terhubung' : 'Berhenti';
+      cfBadge.className = `badge ${cfRunning ? 'badge--emerald' : 'badge--red'}`;
+    }
+    setText('hosting-cf-status', data.cloudflared?.status || (cfRunning ? 'Running' : 'Stopped'));
+
+    const tokenBadge = $('hosting-token-badge');
+    if (tokenBadge) {
+      tokenBadge.textContent = tokenConfigured ? 'Token Terkonfigurasi' : 'Token Belum Diatur';
+      tokenBadge.className = `badge ${tokenConfigured ? 'badge--emerald' : 'badge--amber'}`;
+    }
+
+    const isActive = caddyRunning || cfRunning;
+    const toggleBtn = $('btn-hosting-toggle');
+    if (toggleBtn) {
+      toggleBtn.textContent = isActive ? 'Hentikan Hosting' : 'Aktifkan Hosting';
+      toggleBtn.className = isActive ? 'btn btn--sm btn--danger' : 'btn btn--sm btn--primary';
+      toggleBtn.dataset.running = isActive ? 'true' : 'false';
+    }
+
+    setText('hosting-caddyfile-path', data.caddyfile_path || 'ubuntu/caddy/Caddyfile');
+
+    const incomingContent = typeof data.caddyfile === 'string' ? data.caddyfile : '';
+    state.caddyfileOriginal = incomingContent;
+    const editor = $('input-caddyfile');
+    if (editor && (forceEditorSync || !state.caddyfileDirty)) {
+      editor.value = incomingContent;
+      state.caddyfileDirty = false;
+    }
+
+    // Static sites table
+    const sites = Array.isArray(data.sites) ? data.sites : [];
+    setText('hosting-sites-badge', `${sites.length} situs`);
+    const tbody = $('hosting-sites-tbody');
+    if (!tbody) return;
+    tbody.innerHTML = '';
+
+    if (sites.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="3" class="table-empty">Belum ada direktori situs statis di ubuntu/sites/.</td></tr>';
+      return;
+    }
+
+    sites.forEach((site) => {
+      const tr = document.createElement('tr');
+
+      const tdName = document.createElement('td');
+      tdName.className = 'cell-primary mono';
+      tdName.textContent = site.name || '--';
+
+      const tdCount = document.createElement('td');
+      tdCount.setAttribute('data-label', 'File');
+      tdCount.className = 'mono';
+      tdCount.textContent = `${Number(site.files_count ?? 0)} file`;
+
+      const tdPath = document.createElement('td');
+      tdPath.setAttribute('data-label', 'Jalur');
+      tdPath.className = 'mono';
+      tdPath.textContent = `/srv/sites/${site.name || ''}`;
+
+      tr.appendChild(tdName);
+      tr.appendChild(tdCount);
+      tr.appendChild(tdPath);
+      tbody.appendChild(tr);
+    });
+  }
+
+  async function fetchHostingStatus(forceEditorSync = false) {
+    try {
+      const data = await apiRequest('/api/hosting/status');
+      renderHostingStatus(data, forceEditorSync);
+    } catch (err) {
+      showToast(err.message || 'Gagal memuat status hosting.', 'error');
+    }
+  }
+
+  async function handleToggleHosting() {
+    const btn = $('btn-hosting-toggle');
+    if (!btn) return;
+    const currentlyRunning = btn.dataset.running === 'true';
+    const nextEnabled = !currentlyRunning;
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Memproses...';
+
+    try {
+      const res = await apiRequest('/api/hosting/toggle', {
+        method: 'POST',
+        body: { enabled: nextEnabled },
+      });
+      if (res?.status) {
+        renderHostingStatus(res.status, false);
+      } else {
+        await fetchHostingStatus(false);
+      }
+      showToast(
+        nextEnabled ? 'Layanan Hosting (Caddy & Cloudflared) diaktifkan.' : 'Layanan Hosting dihentikan.',
+        res?.ok === false ? 'warning' : 'success'
+      );
+    } catch (err) {
+      showToast(err.message || 'Gagal mengubah status layanan hosting.', 'error');
+      btn.textContent = origText;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleReloadCaddy() {
+    const btn = $('btn-hosting-reload');
+    const origText = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Me-reload...';
+    }
+
+    try {
+      const res = await apiRequest('/api/hosting/reload', { method: 'POST' });
+      showToast(
+        res?.ok === false ? (res.output || 'Reload Caddy selesai dengan peringatan.') : 'Konfigurasi Caddy berhasil di-reload.',
+        res?.ok === false ? 'warning' : 'success'
+      );
+      await fetchHostingStatus(false);
+    } catch (err) {
+      showToast(err.message || 'Gagal me-reload Caddy.', 'error');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    }
+  }
+
+  async function handleSaveCaddyfile() {
+    const editor = $('input-caddyfile');
+    const errEl = $('hosting-caddyfile-error');
+    const saveBtn = $('btn-save-caddyfile');
+    if (errEl) errEl.hidden = true;
+
+    const content = editor ? editor.value : '';
+    if (!content.trim()) {
+      const msg = 'Isi Caddyfile tidak boleh kosong.';
+      showFormError(errEl, msg);
+      showToast(msg, 'error');
+      return;
+    }
+
+    const origText = saveBtn ? saveBtn.textContent : '';
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Menyimpan...';
+    }
+
+    try {
+      const res = await apiRequest('/api/hosting/caddyfile', {
+        method: 'POST',
+        body: { content },
+      });
+      state.caddyfileOriginal = content;
+      state.caddyfileDirty = false;
+      showToast(
+        res?.ok === false
+          ? (res.output || 'Caddyfile disimpan dengan peringatan validasi.')
+          : 'Caddyfile berhasil disimpan & Caddy di-reload.',
+        res?.ok === false ? 'warning' : 'success'
+      );
+      await fetchHostingStatus(false);
+    } catch (err) {
+      const msg = err.message || 'Gagal menyimpan Caddyfile.';
+      showFormError(errEl, msg);
+      showToast(msg, 'error');
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = origText;
+      }
+    }
+  }
+
+  function handleResetCaddyfile() {
+    const editor = $('input-caddyfile');
+    const errEl = $('hosting-caddyfile-error');
+    if (editor) editor.value = state.caddyfileOriginal;
+    state.caddyfileDirty = false;
+    if (errEl) errEl.hidden = true;
+    showToast('Isi editor Caddyfile dikembalikan ke versi terakhir tersimpan.', 'info');
+  }
+
+  /* ------------------------------------------------------------------------
+     WebSocket Interactive Terminal (#view-terminal)
+     ------------------------------------------------------------------------ */
+  function setTerminalStatus(status, dotVariant) {
+    setText('term-status-text', status);
+    const dot = $('term-status-dot');
+    if (dot) {
+      dot.className = `status-dot ${dotVariant}`.trim();
+    }
+  }
+
+  function cleanTerminalChunk(raw) {
+    if (typeof raw !== 'string' || !raw) return { clear: false, text: '' };
+
+    let text = raw;
+    let shouldClear = false;
+
+    // Detect ANSI clear-screen escape sequences (\x1b[2J or \x1b[H\x1b[2J)
+    const clearIdx = text.lastIndexOf('\x1b[2J');
+    if (clearIdx !== -1) {
+      shouldClear = true;
+      text = text.slice(clearIdx + 4);
+    }
+
+    // Strip OSC sequences, CSI sequences, and single-char ESC codes
+    text = text
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+      .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+      .replace(/\x1b[@-Z\\-_]/g, '')
+      .replace(/\x07/g, '')
+      .replace(/\r\n/g, '\n');
+
+    return { clear: shouldClear, text };
+  }
+
+  function appendTerminalOutput(raw) {
+    const outEl = $('terminal-output');
+    if (!outEl) return;
+
+    const { clear, text } = cleanTerminalChunk(raw);
+    if (clear) {
+      state.terminal.buffer = '';
+    }
+
+    if (text) {
+      // Handle basic backspace (\b) and bare carriage return (\r)
+      let buf = state.terminal.buffer;
+      for (let i = 0; i < text.length; i += 1) {
+        const ch = text[i];
+        if (ch === '\b') {
+          if (buf.length > 0 && buf[buf.length - 1] !== '\n') {
+            buf = buf.slice(0, -1);
+          }
+        } else if (ch === '\r') {
+          const lastNl = buf.lastIndexOf('\n');
+          buf = lastNl === -1 ? '' : buf.slice(0, lastNl + 1);
+        } else {
+          buf += ch;
+        }
+      }
+      if (buf.length > TERMINAL_MAX_CHARS) {
+        buf = buf.slice(buf.length - TERMINAL_MAX_CHARS);
+      }
+      state.terminal.buffer = buf;
+    }
+
+    outEl.textContent = state.terminal.buffer;
+    outEl.scrollTop = outEl.scrollHeight;
+  }
+
+  function clearTerminalOutput() {
+    state.terminal.buffer = '';
+    const outEl = $('terminal-output');
+    if (outEl) outEl.textContent = '';
+  }
+
+  function computeTerminalSize() {
+    const outEl = $('terminal-output');
+    if (!outEl) return { cols: 80, rows: 24 };
+    const w = outEl.clientWidth || 640;
+    const h = outEl.clientHeight || 400;
+    const cols = Math.max(40, Math.min(180, Math.floor((w - 36) / 7.8)));
+    const rows = Math.max(14, Math.min(50, Math.floor((h - 32) / 20)));
+    return { cols, rows };
+  }
+
+  function sendTerminalResize() {
+    const ws = state.terminal.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const { cols, rows } = computeTerminalSize();
+    try {
+      ws.send(JSON.stringify({ type: 'resize', cols, rows }));
+    } catch (_) {
+      // ignore transient socket error
+    }
+  }
+
+  function disconnectTerminal() {
+    state.terminal.connId += 1;
+    state.terminal.connected = false;
+    state.terminal.connecting = false;
+    if (state.terminal.ws) {
+      try {
+        state.terminal.ws.close();
+      } catch (_) {
+        // ignore
+      }
+      state.terminal.ws = null;
+    }
+  }
+
+  function connectTerminal(forceReconnect = false) {
+    if (state.authRequired && !state.authenticated) return;
+    const currentWs = state.terminal.ws;
+    if (
+      !forceReconnect &&
+      currentWs &&
+      (currentWs.readyState === WebSocket.OPEN || currentWs.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+
+    disconnectTerminal();
+    const myConnId = state.terminal.connId;
+    state.terminal.connecting = true;
+    setTerminalStatus('Menghubungkan...', 'status-dot--amber');
+
+    const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${wsProto}//${window.location.host}/api/terminal/ws`;
+
+    let ws;
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch (err) {
+      state.terminal.connecting = false;
+      setTerminalStatus('Gagal', 'status-dot--red');
+      appendTerminalOutput(`[Error] Gagal membuka WebSocket: ${err.message}\n`);
+      return;
+    }
+
+    state.terminal.ws = ws;
+
+    ws.addEventListener('open', () => {
+      if (state.terminal.connId !== myConnId) {
+        try { ws.close(); } catch (_) {}
+        return;
+      }
+      state.terminal.connecting = false;
+      state.terminal.connected = true;
+      setTerminalStatus('Terhubung', 'status-dot--emerald');
+      sendTerminalResize();
+
+      while (state.terminal.pendingCmds.length > 0) {
+        const queued = state.terminal.pendingCmds.shift();
+        try {
+          ws.send(JSON.stringify({ type: 'input', data: `${queued}\n` }));
+        } catch (_) {
+          break;
+        }
+      }
+    });
+
+    ws.addEventListener('message', (event) => {
+      if (state.terminal.connId !== myConnId) return;
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'output' && typeof msg.data === 'string') {
+          appendTerminalOutput(msg.data);
+        } else if (msg.type === 'exit') {
+          appendTerminalOutput(`\n[Sesi shell selesai · kode ${msg.code ?? 0}]\n`);
+          state.terminal.connected = false;
+          setTerminalStatus('Selesai', 'status-dot--amber');
+        }
+      } catch (_) {
+        if (typeof event.data === 'string') {
+          appendTerminalOutput(event.data);
+        }
+      }
+    });
+
+    ws.addEventListener('error', () => {
+      if (state.terminal.connId !== myConnId) return;
+      setTerminalStatus('Koneksi bermasalah', 'status-dot--red');
+    });
+
+    ws.addEventListener('close', () => {
+      if (state.terminal.connId !== myConnId) return;
+      const wasConnected = state.terminal.connected;
+      state.terminal.connected = false;
+      state.terminal.connecting = false;
+      state.terminal.ws = null;
+      setTerminalStatus('Terputus', 'status-dot--red');
+      if (wasConnected) {
+        appendTerminalOutput('\n[Koneksi terminal terputus — klik Reconnect untuk menyambung ulang]\n');
+      }
+    });
+  }
+
+  function ensureTerminalConnected() {
+    connectTerminal(false);
+    const inp = $('terminal-input');
+    if (inp && window.innerWidth >= 820) {
+      window.setTimeout(() => inp.focus(), 60);
+    }
+  }
+
+  function sendTerminalCommand(cmd) {
+    const trimmed = cmd.trim();
+    if (trimmed) {
+      const hist = state.terminal.history;
+      if (hist.length === 0 || hist[hist.length - 1] !== trimmed) {
+        hist.push(trimmed);
+        if (hist.length > 100) hist.shift();
+      }
+    }
+    state.terminal.historyIdx = -1;
+    state.terminal.draft = '';
+
+    const ws = state.terminal.ws;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'input', data: `${cmd}\n` }));
+    } else if (ws && ws.readyState === WebSocket.CONNECTING) {
+      state.terminal.pendingCmds.push(cmd);
+    } else {
+      state.terminal.pendingCmds.push(cmd);
+      connectTerminal(true);
+    }
+  }
+
+  function sendTerminalInterrupt() {
+    const ws = state.terminal.ws;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'input', data: '\x03' }));
+    } else {
+      showToast('Terminal belum terhubung.', 'warning');
+    }
+  }
+
+  function handleTerminalFormSubmit(event) {
+    event.preventDefault();
+    const input = $('terminal-input');
+    if (!input) return;
+    const cmd = input.value;
+    input.value = '';
+    sendTerminalCommand(cmd);
+    input.focus();
+  }
+
+  function handleTerminalKeydown(event) {
+    const input = event.currentTarget;
+    const hist = state.terminal.history;
+
+    if (event.key === 'ArrowUp') {
+      if (hist.length === 0) return;
+      event.preventDefault();
+      if (state.terminal.historyIdx === -1) {
+        state.terminal.draft = input.value;
+        state.terminal.historyIdx = hist.length - 1;
+      } else if (state.terminal.historyIdx > 0) {
+        state.terminal.historyIdx -= 1;
+      }
+      input.value = hist[state.terminal.historyIdx] || '';
+      input.setSelectionRange(input.value.length, input.value.length);
+    } else if (event.key === 'ArrowDown') {
+      if (state.terminal.historyIdx === -1) return;
+      event.preventDefault();
+      if (state.terminal.historyIdx < hist.length - 1) {
+        state.terminal.historyIdx += 1;
+        input.value = hist[state.terminal.historyIdx] || '';
+      } else {
+        state.terminal.historyIdx = -1;
+        input.value = state.terminal.draft;
+      }
+      input.setSelectionRange(input.value.length, input.value.length);
+    } else if (event.ctrlKey && event.key.toLowerCase() === 'c' && !input.value) {
+      event.preventDefault();
+      sendTerminalInterrupt();
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Backup, Logs, Auto-Update & Maintenance Actions (#view-maintenance)
      ------------------------------------------------------------------------ */
   function renderBackupsTable(data) {
     const tbody = $('backups-tbody');
@@ -1226,6 +1954,153 @@
       setText('log-line-count', 'Error');
       if (viewer) viewer.textContent = `Gagal memuat log: ${err.message}`;
       showToast(err.message || 'Gagal mengambil log.', 'error');
+    }
+  }
+
+  async function fetchHealthVersion() {
+    if (state.currentVersion) {
+      setText('update-current-version', `v${state.currentVersion.replace(/^v/i, '')}`);
+      return;
+    }
+    try {
+      const data = await apiRequest('/api/health');
+      if (data?.version) {
+        state.currentVersion = String(data.version);
+        setText('update-current-version', `v${state.currentVersion.replace(/^v/i, '')}`);
+      }
+    } catch (_) {
+      // silent
+    }
+  }
+
+  function renderUpdateInfo(info) {
+    if (!info) return;
+    state.updateInfo = info;
+
+    const cur = info.current_version ? `v${String(info.current_version).replace(/^v/i, '')}` : '--';
+    const lat = info.latest_version ? `v${String(info.latest_version).replace(/^v/i, '')}` : '--';
+    if (info.current_version) state.currentVersion = String(info.current_version);
+
+    setText('update-current-version', cur);
+    setText('update-latest-version', lat);
+    setText('update-arch', info.arch || '--');
+    setText('update-repo-label', `Repo: ${info.repo || 'Zakkkk223/poco-f4-homeserver'}`);
+
+    const badge = $('update-status-badge');
+    if (badge) {
+      if (info.update_available) {
+        badge.textContent = `Update Tersedia (${lat})`;
+        badge.className = 'badge badge--blue';
+      } else {
+        badge.textContent = 'Sudah Versi Terbaru';
+        badge.className = 'badge badge--emerald';
+      }
+    }
+
+    const notesWrap = $('update-notes-wrap');
+    const notesEl = $('update-notes');
+    const linkEl = $('update-release-link');
+    const safeRelUrl = safeHttpUrl(info.release_url || '');
+    const notesText = (info.notes || '').trim();
+
+    if (notesWrap) {
+      notesWrap.hidden = !notesText && !safeRelUrl;
+    }
+    if (notesEl) {
+      notesEl.textContent = notesText || (info.update_available ? 'Rilis baru tersedia di GitHub Releases.' : 'Binary POCO Panel sudah menggunakan rilis terbaru.');
+    }
+    if (linkEl) {
+      if (safeRelUrl) {
+        linkEl.href = safeRelUrl;
+        linkEl.hidden = false;
+      } else {
+        linkEl.hidden = true;
+      }
+    }
+  }
+
+  async function handleCheckUpdate() {
+    const btn = $('btn-check-update');
+    const origText = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Memeriksa...';
+    }
+
+    try {
+      const info = await apiRequest('/api/update/check');
+      renderUpdateInfo(info);
+      showToast(
+        info.update_available
+          ? `Pembaruan tersedia: v${String(info.latest_version).replace(/^v/i, '')}`
+          : `POCO Panel sudah versi terbaru (v${String(info.current_version || '').replace(/^v/i, '')}).`,
+        info.update_available ? 'info' : 'success'
+      );
+    } catch (err) {
+      showToast(err.message || 'Gagal memeriksa pembaruan POCO Panel.', 'error');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    }
+  }
+
+  function openUpdateModal() {
+    const descEl = $('modal-update-desc');
+    if (descEl) {
+      if (state.updateInfo) {
+        const cur = `v${String(state.updateInfo.current_version || '').replace(/^v/i, '')}`;
+        const lat = `v${String(state.updateInfo.latest_version || '').replace(/^v/i, '')}`;
+        descEl.textContent = state.updateInfo.update_available
+          ? `Perbarui POCO Panel dari ${cur} ke ${lat} (${state.updateInfo.arch || 'aarch64'}) sekarang?`
+          : `Versi terpasang (${cur}) sudah sama dengan rilis terbaru (${lat}). Tetap jalankan proses update/pasang ulang binary?`;
+      } else {
+        descEl.textContent = 'Apakah Anda yakin ingin memperbarui binary POCO Panel ke rilis terbaru dari GitHub sekarang?';
+      }
+    }
+    const modal = $('modal-update');
+    if (modal) modal.hidden = false;
+  }
+
+  function closeUpdateModal() {
+    const modal = $('modal-update');
+    if (modal) modal.hidden = true;
+  }
+
+  async function handleConfirmUpdate() {
+    const confirmBtn = $('btn-confirm-update');
+    const origText = confirmBtn ? confirmBtn.textContent : '';
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = 'Memperbarui...';
+    }
+
+    try {
+      const res = await apiRequest('/api/update/apply', {
+        method: 'POST',
+        body: { confirm: true },
+      });
+      closeUpdateModal();
+      const statusLabel = res?.ok === false ? 'Selesai dengan peringatan' : 'Berhasil';
+      showToast(
+        res?.restarting
+          ? 'Update berhasil diterapkan — POCO Panel sedang dimulai ulang...'
+          : `Update POCO Panel: ${statusLabel}.`,
+        res?.ok === false ? 'warning' : 'success'
+      );
+      openOutputModal(
+        'Update POCO Panel',
+        `${statusLabel} · ${nowTimeLabel()}`,
+        res?.output || 'Proses pembaruan selesai.'
+      );
+    } catch (err) {
+      showToast(err.message || 'Gagal menerapkan update POCO Panel.', 'error');
+    } finally {
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = origText;
+      }
     }
   }
 
@@ -1349,6 +2224,9 @@
       if (state.activeView === 'overview' || state.activeView === 'power') {
         fetchOverview(true);
       }
+      if (state.activeView === 'overview' && Date.now() - state.historyLastFetch >= HISTORY_POLL_MS) {
+        fetchHistory(state.historyRange);
+      }
     }, POLL_INTERVAL_MS);
   }
 
@@ -1364,20 +2242,32 @@
     // Manual refresh buttons
     $('btn-refresh-overview')?.addEventListener('click', () => {
       fetchOverview(false);
+      fetchHistory(state.historyRange);
     });
     $('btn-mobile-refresh')?.addEventListener('click', () => {
-      if (state.activeView === 'services') fetchServices();
-      else if (state.activeView === 'maintenance') {
+      if (state.activeView === 'services') {
+        fetchServices();
+      } else if (state.activeView === 'hosting') {
+        fetchHostingStatus(false);
+      } else if (state.activeView === 'terminal') {
+        connectTerminal(true);
+      } else if (state.activeView === 'maintenance') {
         fetchBackups();
         fetchLogs();
       } else {
         fetchOverview(false);
+        if (state.activeView === 'overview') fetchHistory(state.historyRange);
       }
     });
 
-    // Quick Launch unconfigured link guard
-    ['link-hermes-webui', 'link-nine-router', 'link-uptime-kuma'].forEach((id) => {
-      $(id)?.addEventListener('click', (e) => {
+    // 24h Historical Charts range buttons
+    ['1h', '6h', '24h'].forEach((r) => {
+      $(`btn-range-${r}`)?.addEventListener('click', () => fetchHistory(r));
+    });
+
+    // Quick Launch unconfigured link guard (all 7 links)
+    QUICK_LINK_ENTRIES.forEach(({ anchorId }) => {
+      $(anchorId)?.addEventListener('click', (e) => {
         if (e.currentTarget.dataset.configured !== 'true') {
           e.preventDefault();
           toggleLinksEditor(true);
@@ -1409,7 +2299,39 @@
       runSystemAction('docker-prune', 'Bersihkan Cache Docker', e.currentTarget)
     );
 
-    // Backup, Logs & Maintenance
+    // Hosting & Tunnel controls
+    $('btn-refresh-hosting')?.addEventListener('click', () => fetchHostingStatus(true));
+    $('btn-hosting-toggle')?.addEventListener('click', handleToggleHosting);
+    $('btn-hosting-reload')?.addEventListener('click', handleReloadCaddy);
+    $('btn-save-caddyfile')?.addEventListener('click', handleSaveCaddyfile);
+    $('btn-reset-caddyfile')?.addEventListener('click', handleResetCaddyfile);
+    $('input-caddyfile')?.addEventListener('input', () => {
+      state.caddyfileDirty = true;
+    });
+
+    // WebSocket Terminal controls
+    $('btn-term-reconnect')?.addEventListener('click', () => connectTerminal(true));
+    $('btn-term-clear')?.addEventListener('click', clearTerminalOutput);
+    $('btn-term-ctrlc')?.addEventListener('click', sendTerminalInterrupt);
+    $('form-terminal-input')?.addEventListener('submit', handleTerminalFormSubmit);
+    $('terminal-input')?.addEventListener('keydown', handleTerminalKeydown);
+    document.querySelectorAll('.cmd-chip[data-cmd]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const cmd = chip.dataset.cmd || '';
+        if (cmd) sendTerminalCommand(cmd);
+        $('terminal-input')?.focus();
+      });
+    });
+
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      if (state.activeView !== 'terminal') return;
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(sendTerminalResize, 180);
+    });
+    window.addEventListener('beforeunload', disconnectTerminal);
+
+    // Backup, Logs, Update & Maintenance
     $('btn-backup-now')?.addEventListener('click', (e) =>
       runSystemAction('backup-now', 'Backup Sekarang', e.currentTarget)
     );
@@ -1419,6 +2341,10 @@
     $('btn-copy-logs')?.addEventListener('click', () =>
       copyTextToClipboard($('log-viewer-output')?.textContent || '', 'Log berhasil disalin ke clipboard.')
     );
+
+    $('btn-check-update')?.addEventListener('click', handleCheckUpdate);
+    $('btn-apply-update')?.addEventListener('click', openUpdateModal);
+
     $('btn-hermes-doctor')?.addEventListener('click', (e) =>
       runSystemAction('hermes-doctor', 'Hermes Doctor', e.currentTarget)
     );
@@ -1439,6 +2365,13 @@
       if (e.target === e.currentTarget) closeOutputModal();
     });
 
+    $('btn-close-update')?.addEventListener('click', closeUpdateModal);
+    $('btn-cancel-update')?.addEventListener('click', closeUpdateModal);
+    $('btn-confirm-update')?.addEventListener('click', handleConfirmUpdate);
+    $('modal-update')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeUpdateModal();
+    });
+
     $('btn-close-reboot')?.addEventListener('click', closeRebootModal);
     $('btn-cancel-reboot')?.addEventListener('click', closeRebootModal);
     $('btn-confirm-reboot')?.addEventListener('click', handleConfirmReboot);
@@ -1450,6 +2383,7 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         closeOutputModal();
+        closeUpdateModal();
         closeRebootModal();
       }
     });
@@ -1471,6 +2405,7 @@
     if (startView !== 'overview') {
       fetchOverview(true);
     }
+    fetchHealthVersion();
     startPolling();
   }
 

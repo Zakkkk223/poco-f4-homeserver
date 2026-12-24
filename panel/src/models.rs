@@ -50,10 +50,26 @@ pub const ALLOWED_LOG_SOURCES: &[&str] = &[
     "uptime-kuma",
     "caddy",
     "cloudflared",
+    "n8n",
+    "adguardhome",
+    "vaultwarden",
+    "stirling-pdf",
     "backup",
     "docker-maintenance",
     "poco-panel",
 ];
+
+pub const FORBIDDEN_CADDY_PORTS: &[&str] = &[
+    "7777",
+    "8787",
+    "20128",
+    "3001",
+    "5678",
+    "8222",
+    "3000",
+];
+
+pub const MAX_CADDYFILE_BYTES: usize = 65_536;
 
 pub const ALLOWED_ACTIONS: &[&str] = &[
     "backup-now",
@@ -143,6 +159,65 @@ pub fn validate_tailnet_host(raw: &str) -> Result<String, String> {
     Ok(cleaned.to_string())
 }
 
+fn strip_caddy_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match b {
+            b'\\' if in_double => escaped = true,
+            b'"' if !in_single => in_double = !in_double,
+            b'\'' if !in_double => in_single = !in_single,
+            b'#' if !in_single && !in_double => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+pub fn validate_caddyfile_content(content: &str) -> Result<(), String> {
+    if content.trim().is_empty() {
+        return Err("Isi Caddyfile tidak boleh kosong.".to_string());
+    }
+    if content.len() > MAX_CADDYFILE_BYTES {
+        return Err("Ukuran Caddyfile melebihi batas maksimum 64KB.".to_string());
+    }
+    if content.contains('\0') {
+        return Err("Isi Caddyfile mengandung karakter null tidak valid.".to_string());
+    }
+
+    for raw_line in content.lines() {
+        let active = strip_caddy_comment(raw_line);
+        let active_bytes = active.as_bytes();
+        for (idx, &b) in active_bytes.iter().enumerate() {
+            if b != b':' {
+                continue;
+            }
+            let after = &active[idx + 1..];
+            for &port in FORBIDDEN_CADDY_PORTS {
+                if let Some(rest) = after.strip_prefix(port) {
+                    let next_is_digit = rest
+                        .as_bytes()
+                        .first()
+                        .is_some_and(|c| c.is_ascii_digit());
+                    if !next_is_digit {
+                        return Err(format!(
+                            "Ditolak demi keamanan: Caddyfile tidak boleh mengarahkan reverse_proxy ke port admin privat (:{port}). Biarkan layanan admin privat (7777, 8787, 20128, 3001, 5678, 8222, 3000) hanya diakses lewat Tailscale."
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Request Payloads
 // ---------------------------------------------------------------------------
@@ -189,6 +264,14 @@ pub struct LinksRequest {
     pub nine_router: Option<String>,
     #[serde(default)]
     pub uptime_kuma: Option<String>,
+    #[serde(default)]
+    pub n8n: Option<String>,
+    #[serde(default)]
+    pub adguard: Option<String>,
+    #[serde(default)]
+    pub vaultwarden: Option<String>,
+    #[serde(default)]
+    pub stirling_pdf: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -200,6 +283,17 @@ pub struct LogsQuery {
 
 fn default_log_lines() -> i32 {
     100
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MetricsQuery {
+    #[serde(default)]
+    pub range: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CaddyfileRequest {
+    pub content: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -267,12 +361,36 @@ pub struct BatteryInfo {
     pub ki_profile: i32,
 }
 
+fn default_n8n_url() -> String {
+    "https://poco-server.tailnet.ts.net:5443".to_string()
+}
+
+fn default_adguard_url() -> String {
+    "https://poco-server.tailnet.ts.net:3443".to_string()
+}
+
+fn default_vaultwarden_url() -> String {
+    "https://poco-server.tailnet.ts.net:8243".to_string()
+}
+
+fn default_stirling_pdf_url() -> String {
+    "https://poco-server.tailnet.ts.net:8043".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinksConfig {
     pub tailnet_host: String,
     pub hermes_webui: String,
     pub nine_router: String,
     pub uptime_kuma: String,
+    #[serde(default = "default_n8n_url")]
+    pub n8n: String,
+    #[serde(default = "default_adguard_url")]
+    pub adguard: String,
+    #[serde(default = "default_vaultwarden_url")]
+    pub vaultwarden: String,
+    #[serde(default = "default_stirling_pdf_url")]
+    pub stirling_pdf: String,
 }
 
 impl Default for LinksConfig {
@@ -282,6 +400,10 @@ impl Default for LinksConfig {
             hermes_webui: "https://poco-server.tailnet.ts.net".to_string(),
             nine_router: "https://poco-server.tailnet.ts.net:8443".to_string(),
             uptime_kuma: "https://poco-server.tailnet.ts.net:9443".to_string(),
+            n8n: default_n8n_url(),
+            adguard: default_adguard_url(),
+            vaultwarden: default_vaultwarden_url(),
+            stirling_pdf: default_stirling_pdf_url(),
         }
     }
 }
@@ -404,4 +526,133 @@ pub struct LinksSaveResponse {
     pub hermes_webui: String,
     pub nine_router: String,
     pub uptime_kuma: String,
+    pub n8n: String,
+    pub adguard: String,
+    pub vaultwarden: String,
+    pub stirling_pdf: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetricPoint {
+    pub ts: String,
+    pub cpu_percent: f64,
+    pub ram_percent: f64,
+    pub temp_c: f64,
+    pub battery_pct: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetricsHistoryResponse {
+    pub range: String,
+    pub points: Vec<MetricPoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostingContainerStatus {
+    pub running: bool,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostingSiteInfo {
+    pub name: String,
+    pub files_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostingStatusResponse {
+    pub mode: String,
+    pub caddy: HostingContainerStatus,
+    pub cloudflared: HostingContainerStatus,
+    pub tunnel_configured: bool,
+    pub caddyfile: String,
+    pub caddyfile_path: String,
+    pub sites: Vec<HostingSiteInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostingActionResponse {
+    pub ok: bool,
+    pub output: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostingToggleResponse {
+    pub ok: bool,
+    pub output: String,
+    pub status: HostingStatusResponse,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateCheckResponse {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub repo: String,
+    pub arch: String,
+    pub release_url: String,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateApplyResponse {
+    pub ok: bool,
+    pub output: String,
+    pub restarting: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_caddyfile_rejects_private_admin_ports() {
+        for bad in [
+            ":80 {\n  reverse_proxy 127.0.0.1:7777\n}",
+            ":80 {\n  reverse_proxy host.docker.internal:8787\n}",
+            ":80 {\n  reverse_proxy http://9router:20128\n}",
+            ":80 {\n  reverse_proxy 127.0.0.1:3001/status\n}",
+            ":80 {\n  reverse_proxy n8n:5678\n}",
+            ":80 {\n  reverse_proxy vaultwarden:8222\n}",
+            ":80 {\n  reverse_proxy adguardhome:3000\n}",
+            ":80 {\n  reverse_proxy {\n    to [::1]:7777\n  }\n}",
+            ":80 {\n  reverse_proxy \"127.0.0.1:8787\"\n}",
+            "",
+            "   \n\t  ",
+        ] {
+            assert!(
+                validate_caddyfile_content(bad).is_err(),
+                "expected rejection for: {bad}"
+            );
+        }
+        let oversized = "a".repeat(MAX_CADDYFILE_BYTES + 1);
+        assert!(validate_caddyfile_content(&oversized).is_err());
+    }
+
+    #[test]
+    fn test_caddyfile_allows_safe_configs_and_comments() {
+        let valid = concat!(
+            "# JANGAN proxy :7777, :8787, :20128, :3001, :5678, :8222, :3000\n",
+            ":80 {\n",
+            "  encode zstd gzip\n",
+            "  root * /srv/sites/default\n",
+            "  file_server\n",
+            "}\n",
+            "http://app.example.com {\n",
+            "  reverse_proxy host.docker.internal:4000\n",
+            "}\n",
+            "http://alt.example.com {\n",
+            "  reverse_proxy 127.0.0.1:30001\n",
+            "}\n",
+        );
+        assert!(validate_caddyfile_content(valid).is_ok());
+    }
+
+    #[test]
+    fn test_log_sources_allowlist_has_new_services() {
+        for expected in ["n8n", "adguardhome", "vaultwarden", "stirling-pdf", "caddy", "cloudflared"] {
+            assert!(is_allowed_log_source(expected));
+        }
+        assert!(!is_allowed_log_source("unknown-service"));
+    }
 }

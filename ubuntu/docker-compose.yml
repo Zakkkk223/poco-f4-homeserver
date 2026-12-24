@@ -13,6 +13,8 @@ services:
       - PORT=20128
       - HOSTNAME=0.0.0.0
       - INITIAL_PASSWORD=${NINEROUTER_INITIAL_PASSWORD:-GantiDenganPasswordKuatAnda123!}
+    networks:
+      - ai-net
     deploy:
       resources:
         limits:
@@ -26,6 +28,8 @@ services:
       - "127.0.0.1:3001:3001"
     volumes:
       - ./uptime-kuma-data:/app/data
+    networks:
+      - ai-net
     deploy:
       resources:
         limits:
@@ -75,6 +79,99 @@ services:
         limits:
           memory: 128M
 
+  # ============================================================================
+  # AI Automation Ecosystem Opsional (Profile: "automation")
+  # Jalankan dengan: docker compose --profile automation up -d
+  # Terhubung ke network 'ai-net' agar n8n dapat memanggil http://9router:20128/v1
+  # ============================================================================
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: n8n
+    profiles: ["automation"]
+    restart: unless-stopped
+    ports:
+      # Akses aman lewat Tailscale Serve HTTPS (:5443 -> 127.0.0.1:5678)
+      - "127.0.0.1:5678:5678"
+    environment:
+      - TZ=Asia/Jakarta
+      - GENERIC_TIMEZONE=Asia/Jakarta
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:-}
+      - N8N_SECURE_COOKIE=false
+      - N8N_DIAGNOSTICS_ENABLED=false
+    volumes:
+      - ./n8n-data:/home/node/.n8n
+    networks:
+      - ai-net
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+  # ============================================================================
+  # Layanan Homelab Harian Opsional (Profile: "homelab")
+  # Jalankan dengan: docker compose --profile homelab up -d
+  # Layanan: AdGuard Home (DNS Ad-Blocker), Vaultwarden (Password Manager), Stirling PDF
+  # ============================================================================
+  adguardhome:
+    image: adguard/adguardhome:latest
+    container_name: adguardhome
+    profiles: ["homelab"]
+    restart: unless-stopped
+    ports:
+      # DNS server untuk seluruh jaringan Wi-Fi rumah (pastikan port 53 host bebas)
+      - "53:53/tcp"
+      - "53:53/udp"
+      # Wizard setup awal (akses via SSH tunnel), lalu dashboard di port 3080 (Tailscale :3443)
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:3080:80"
+    volumes:
+      - ./adguard/work:/opt/adguardhome/work
+      - ./adguard/conf:/opt/adguardhome/conf
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  vaultwarden:
+    image: vaultwarden/server:latest
+    container_name: vaultwarden
+    profiles: ["homelab"]
+    restart: unless-stopped
+    ports:
+      # Wajib diakses lewat HTTPS Tailscale Serve (:8243 -> 127.0.0.1:8222)
+      - "127.0.0.1:8222:80"
+    environment:
+      - SIGNUPS_ALLOWED=${VAULTWARDEN_SIGNUPS_ALLOWED:-true}
+      - DOMAIN=${VAULTWARDEN_DOMAIN:-https://poco-server.tailnet.ts.net:8243}
+      - TZ=Asia/Jakarta
+    volumes:
+      - ./vaultwarden-data:/data
+    deploy:
+      resources:
+        limits:
+          memory: 96M
+
+  stirling-pdf:
+    image: docker.stirlingpdf.com/stirlingtools/stirling-pdf:latest
+    container_name: stirling-pdf
+    profiles: ["homelab"]
+    restart: unless-stopped
+    ports:
+      # Akses lewat Tailscale Serve HTTPS (:8043 -> 127.0.0.1:8082)
+      - "127.0.0.1:8082:8080"
+    environment:
+      - DOCKER_ENABLE_SECURITY=false
+      - TZ=Asia/Jakarta
+    volumes:
+      - ./stirling-pdf-data/configs:/configs
+      - ./stirling-pdf-data/extraConfigs:/customFiles
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
 networks:
+  ai-net:
+    driver: bridge
   public-edge:
     driver: bridge

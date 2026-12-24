@@ -91,7 +91,8 @@ body {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -843,6 +844,453 @@ a {
   padding: 18px 20px;
 }
 
+/* Secondary Quick Launch Row (Homelab & AI Automation) */
+.quick-launch-subhead {
+  padding: 10px 20px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  border-top: 1px solid var(--border-divider);
+  border-bottom: 1px solid var(--border-divider);
+  background-color: rgba(255, 255, 255, 0.015);
+}
+
+.quick-launch-secondary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.launch-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 14px 16px;
+  min-width: 0;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.launch-tile + .launch-tile {
+  border-left: 1px solid var(--border-divider);
+}
+
+.launch-tile:hover {
+  background-color: rgba(255, 255, 255, 0.025);
+}
+
+.launch-tile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.launch-tile-title {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.launch-tile-port {
+  font-size: 0.72rem;
+  color: var(--accent-blue);
+  flex-shrink: 0;
+}
+
+.launch-tile-desc {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   Overview: 24-Hour Historical SVG Charts (Tren 24 Jam)
+   ========================================================================== */
+
+.segmented-control--compact {
+  padding: 2px;
+  gap: 2px;
+}
+
+.segmented-control--compact .segment-btn {
+  padding: 5px 11px;
+  font-size: 0.76rem;
+}
+
+.charts-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.chart-cell {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.chart-cell + .chart-cell {
+  border-left: 1px solid var(--border-divider);
+}
+
+.chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chart-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.chart-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.chart-dot--amber {
+  background-color: var(--accent-amber);
+}
+
+.chart-dot--blue {
+  background-color: var(--accent-blue);
+}
+
+.chart-dot--emerald {
+  background-color: var(--accent-emerald);
+}
+
+.chart-latest {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.chart-canvas {
+  width: 100%;
+  min-height: 112px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.chart-empty {
+  width: 100%;
+  min-height: 112px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--border-divider);
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.chart-stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-divider);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.chart-stats strong {
+  color: var(--text-secondary);
+  font-weight: 500;
+  margin-left: 3px;
+}
+
+/* ==========================================================================
+   Hosting & Tunnel View (#view-hosting)
+   ========================================================================== */
+
+.hosting-status-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.hosting-stat-cell {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hosting-stat-cell + .hosting-stat-cell {
+  border-left: 1px solid var(--border-divider);
+}
+
+.hosting-stat-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.security-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-sm);
+  background-color: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.2);
+  border-left: 3px solid var(--accent-amber);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.security-notice svg {
+  width: 17px;
+  height: 17px;
+  color: var(--accent-amber);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.security-notice strong {
+  color: #FBBF24;
+  font-weight: 600;
+}
+
+.security-notice code {
+  color: var(--text-primary);
+  font-size: 0.76rem;
+}
+
+.code-editor {
+  width: 100%;
+  min-height: 270px;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-console);
+  color: #E2E8F0;
+  font-size: 0.8rem;
+  line-height: 1.6;
+  resize: vertical;
+  tab-size: 2;
+  transition: border-color var(--duration-fast) var(--ease-out);
+}
+
+.code-editor:hover {
+  border-color: var(--border-strong);
+}
+
+.code-editor:focus {
+  border-color: var(--accent-blue);
+  outline: none;
+}
+
+/* ==========================================================================
+   WebSocket Terminal View (#view-terminal)
+   ========================================================================== */
+
+.term-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.terminal-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.terminal-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--border-divider);
+  background-color: rgba(255, 255, 255, 0.015);
+}
+
+.terminal-chips-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  margin-right: 4px;
+}
+
+.cmd-chip {
+  padding: 4px 9px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  line-height: 1.3;
+  transition: background-color var(--duration-fast) var(--ease-out),
+              border-color var(--duration-fast) var(--ease-out),
+              color var(--duration-fast) var(--ease-out);
+}
+
+.cmd-chip:hover {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--accent-blue);
+}
+
+.cmd-chip:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 1px;
+}
+
+.terminal-console {
+  margin: 0;
+  padding: 16px 18px;
+  height: 430px;
+  background-color: var(--bg-console);
+  color: #D8E1EB;
+  font-size: 0.8rem;
+  line-height: 1.58;
+  overflow-y: auto;
+  overflow-x: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.terminal-console:focus {
+  outline: none;
+}
+
+.terminal-input-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background-color: var(--bg-sidebar);
+}
+
+.terminal-prompt {
+  color: var(--accent-emerald);
+  font-weight: 600;
+  font-size: 0.88rem;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.terminal-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  padding: 4px 2px;
+}
+
+.terminal-input:focus {
+  outline: none;
+}
+
+.terminal-input::placeholder {
+  color: var(--text-muted);
+}
+
+/* ==========================================================================
+   Auto-Update POCO Panel (#panel-update)
+   ========================================================================== */
+
+.update-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid var(--border-divider);
+  border-radius: var(--radius-sm);
+  background-color: rgba(255, 255, 255, 0.015);
+  overflow: hidden;
+}
+
+.update-meta-item {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.update-meta-item + .update-meta-item {
+  border-left: 1px solid var(--border-divider);
+}
+
+.update-meta-val {
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.update-notes-wrap {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-divider);
+  background-color: var(--bg-console);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.update-notes {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.55;
+}
+
+.update-release-link {
+  font-size: 0.76rem;
+  color: var(--accent-blue);
+  align-self: flex-start;
+}
+
+.update-release-link:hover {
+  text-decoration: underline;
+}
+
 /* ==========================================================================
    Power & Kernel View
    ========================================================================== */
@@ -1474,6 +1922,36 @@ a {
     border-top: 1px solid var(--border-divider);
   }
 
+  .charts-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .chart-cell + .chart-cell {
+    border-left: none;
+    border-top: 1px solid var(--border-divider);
+  }
+
+  .quick-launch-secondary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .launch-tile:nth-child(3) {
+    border-left: none;
+  }
+
+  .launch-tile:nth-child(n + 3) {
+    border-top: 1px solid var(--border-divider);
+  }
+
+  .hosting-status-strip {
+    grid-template-columns: 1fr;
+  }
+
+  .hosting-stat-cell + .hosting-stat-cell {
+    border-left: none;
+    border-top: 1px solid var(--border-divider);
+  }
+
   .maintenance-actions {
     grid-template-columns: 1fr;
   }
@@ -1542,7 +2020,10 @@ a {
   .panel-body,
   .launch-row,
   .control-row,
-  .log-toolbar {
+  .log-toolbar,
+  .quick-launch-subhead,
+  .chart-cell,
+  .hosting-stat-cell {
     padding-left: 14px;
     padding-right: 14px;
   }
@@ -1573,18 +2054,48 @@ a {
     width: 100%;
   }
 
+  .segmented-control--compact {
+    width: auto;
+  }
+
   .segment-btn {
     padding: 8px 6px;
     font-size: 0.78rem;
   }
 
+  .segmented-control--compact .segment-btn {
+    padding: 5px 10px;
+    font-size: 0.74rem;
+  }
+
   .form-grid,
-  .form-grid--2 {
+  .form-grid--2,
+  .update-meta-grid {
     grid-template-columns: 1fr;
+  }
+
+  .update-meta-item + .update-meta-item {
+    border-left: none;
+    border-top: 1px solid var(--border-divider);
   }
 
   .form-field--span2 {
     grid-column: auto;
+  }
+
+  .terminal-console {
+    height: 340px;
+    padding: 12px 14px;
+    font-size: 0.76rem;
+  }
+
+  .terminal-chips {
+    padding: 10px 12px;
+  }
+
+  .terminal-input-bar {
+    padding: 8px 10px;
+    gap: 6px;
   }
 
   /* Responsive Tables -> Clean Stacked Rows on Phones (Zero horizontal overflow) */
@@ -1660,7 +2171,7 @@ a {
     min-width: 0;
   }
 
-  /* Fixed Mobile Bottom Tab Bar */
+  /* Fixed Mobile Bottom Tab Bar — 6 Compact Tabs Zero Overflow at 390px */
   .mobile-bottom-nav {
     position: fixed;
     left: 0;
@@ -1668,11 +2179,11 @@ a {
     bottom: 0;
     z-index: 40;
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     background-color: rgba(20, 23, 26, 0.96);
     backdrop-filter: blur(10px);
     border-top: 1px solid var(--border-subtle);
-    padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
   }
 
   .mobile-tab {
@@ -1680,21 +2191,31 @@ a {
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 4px;
-    padding: 6px 4px;
+    gap: 3px;
+    padding: 6px 2px;
+    min-width: 0;
     border: none;
     background: transparent;
     color: var(--text-muted);
-    font-size: 0.7rem;
+    font-size: 0.64rem;
     font-weight: 500;
+    letter-spacing: -0.01em;
     border-radius: var(--radius-sm);
     transition: color var(--duration-fast) var(--ease-out);
   }
 
+  .mobile-tab span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .mobile-tab svg {
-    width: 19px;
-    height: 19px;
+    width: 18px;
+    height: 18px;
     stroke-width: 1.85;
+    flex-shrink: 0;
   }
 
   .mobile-tab.is-active {
@@ -1709,6 +2230,17 @@ a {
     bottom: calc(var(--mobile-bar-height) + 12px + env(safe-area-inset-bottom));
     max-width: none;
     width: auto;
+  }
+}
+
+@media (max-width: 480px) {
+  .quick-launch-secondary {
+    grid-template-columns: 1fr;
+  }
+
+  .launch-tile + .launch-tile {
+    border-left: none;
+    border-top: 1px solid var(--border-divider);
   }
 }
 

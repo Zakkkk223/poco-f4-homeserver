@@ -1,8 +1,8 @@
 use std::net::SocketAddr;
 
-use poco_panel::create_default_router;
-use poco_panel::drivers::detect_mode;
+use poco_panel::drivers::{build_driver, detect_mode};
 use poco_panel::models::APP_VERSION;
+use poco_panel::{build_router, AppState};
 
 #[tokio::main]
 async fn main() {
@@ -16,7 +16,9 @@ async fn main() {
         .parse()
         .expect("POCO_PANEL_HOST / POCO_PANEL_PORT tidak valid");
 
-    let app = create_default_router();
+    let state = AppState::new(build_driver());
+    state.start_background_tasks();
+    let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("Gagal bind TCP listener untuk POCO Panel");

@@ -5,12 +5,16 @@
 # internal ke container ini melalui alamat: http://caddy:80
 #
 # PERINGATAN KEAMANAN:
-# JANGAN PERNAH mengarahkan reverse_proxy publik ke port admin privat:
-#   - 7777  (POCO Panel)
-#   - 8787  (Hermes WebUI)
-#   - 20128 (9Router)
-#   - 3001  (Uptime Kuma)
-# Biarkan keempat layanan di atas tetap privat melalui Tailscale Serve!
+# JANGAN PERNAH mengarahkan reverse_proxy publik ke port admin/homelab privat:
+#   - 7777       (POCO Panel)
+#   - 8787       (Hermes WebUI)
+#   - 20128      (9Router)
+#   - 3001       (Uptime Kuma)
+#   - 5678       (n8n)
+#   - 3000/3080  (AdGuard Home)
+#   - 8222       (Vaultwarden)
+#   - 8082       (Stirling PDF)
+# Biarkan seluruh layanan di atas tetap privat melalui Tailscale Serve!
 
 {
 	auto_https off

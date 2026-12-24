@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>POCO Panel — F4 Home Server</title>
-  <meta name="description" content="Panel kontrol ringan untuk POCO F4 munch Android Home Server dengan Ki-Kernel, Droidspaces Ubuntu 24.04, Docker 9Router, Hermes Agent, dan Tailscale.">
+  <meta name="description" content="Panel kontrol ringan untuk POCO F4 munch Android Home Server dengan Ki-Kernel, Droidspaces Ubuntu 24.04, Docker, Hermes Agent, Hosting Caddy/Cloudflare, dan Terminal Web.">
   <meta name="theme-color" content="#111315">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -13,10 +13,6 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="apple-touch-icon" href="/icon.svg">
-
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -59,6 +55,23 @@
           <span>Layanan &amp; Docker</span>
         </button>
 
+        <button type="button" id="nav-hosting" class="nav-item" data-view="hosting" role="tab" aria-selected="false" aria-controls="view-hosting">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <path d="M12 3a14.5 14.5 0 0 1 0 18a14.5 14.5 0 0 1 0-18z"></path>
+          </svg>
+          <span>Hosting &amp; Tunnel</span>
+        </button>
+
+        <button type="button" id="nav-terminal" class="nav-item" data-view="terminal" role="tab" aria-selected="false" aria-controls="view-terminal">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="4 17 10 11 4 5"></polyline>
+            <line x1="12" y1="19" x2="20" y2="19"></line>
+          </svg>
+          <span>Terminal</span>
+        </button>
+
         <button type="button" id="nav-maintenance" class="nav-item" data-view="maintenance" role="tab" aria-selected="false" aria-controls="view-maintenance">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
@@ -66,7 +79,7 @@
             <line x1="8" y1="13" x2="16" y2="13"></line>
             <line x1="8" y1="17" x2="13" y2="17"></line>
           </svg>
-          <span>Backup &amp; Log</span>
+          <span>Sistem &amp; Log</span>
         </button>
       </nav>
 
@@ -219,12 +232,82 @@
             </div>
           </div>
 
+          <!-- Tren 24 Jam (Inline SVG Charts — Zero External Library) -->
+          <div id="panel-history" class="panel" aria-label="Tren Telemetri 24 Jam">
+            <div class="panel-header">
+              <div class="panel-title-wrap">
+                <h3 class="panel-title">Tren 24 Jam</h3>
+                <p id="history-meta-text" class="panel-desc">Riwayat suhu baterai, beban CPU, dan penggunaan RAM.</p>
+              </div>
+              <div class="segmented-control segmented-control--compact" role="group" aria-label="Rentang waktu grafik">
+                <button type="button" id="btn-range-1h" class="segment-btn" data-range="1h" aria-pressed="false">1J</button>
+                <button type="button" id="btn-range-6h" class="segment-btn" data-range="6h" aria-pressed="false">6J</button>
+                <button type="button" id="btn-range-24h" class="segment-btn is-selected" data-range="24h" aria-pressed="true">24J</button>
+              </div>
+            </div>
+
+            <div class="panel-body panel-body--flush">
+              <div class="charts-grid">
+                <!-- Suhu Baterai -->
+                <div class="chart-cell">
+                  <div class="chart-head">
+                    <span class="chart-title">
+                      <span class="chart-dot chart-dot--amber" aria-hidden="true"></span>
+                      <span>Suhu Baterai</span>
+                    </span>
+                    <span id="chart-temp-latest" class="chart-latest mono">--°C</span>
+                  </div>
+                  <div id="chart-temp-svg" class="chart-canvas" role="img" aria-label="Grafik Suhu Baterai"></div>
+                  <div class="chart-stats mono">
+                    <span>Min <strong id="chart-temp-min">--</strong></span>
+                    <span>Rata <strong id="chart-temp-avg">--</strong></span>
+                    <span>Maks <strong id="chart-temp-max">--</strong></span>
+                  </div>
+                </div>
+
+                <!-- CPU -->
+                <div class="chart-cell">
+                  <div class="chart-head">
+                    <span class="chart-title">
+                      <span class="chart-dot chart-dot--blue" aria-hidden="true"></span>
+                      <span>CPU</span>
+                    </span>
+                    <span id="chart-cpu-latest" class="chart-latest mono">--%</span>
+                  </div>
+                  <div id="chart-cpu-svg" class="chart-canvas" role="img" aria-label="Grafik Beban CPU"></div>
+                  <div class="chart-stats mono">
+                    <span>Min <strong id="chart-cpu-min">--</strong></span>
+                    <span>Rata <strong id="chart-cpu-avg">--</strong></span>
+                    <span>Maks <strong id="chart-cpu-max">--</strong></span>
+                  </div>
+                </div>
+
+                <!-- RAM -->
+                <div class="chart-cell">
+                  <div class="chart-head">
+                    <span class="chart-title">
+                      <span class="chart-dot chart-dot--emerald" aria-hidden="true"></span>
+                      <span>RAM</span>
+                    </span>
+                    <span id="chart-ram-latest" class="chart-latest mono">--%</span>
+                  </div>
+                  <div id="chart-ram-svg" class="chart-canvas" role="img" aria-label="Grafik Penggunaan RAM"></div>
+                  <div class="chart-stats mono">
+                    <span>Min <strong id="chart-ram-min">--</strong></span>
+                    <span>Rata <strong id="chart-ram-avg">--</strong></span>
+                    <span>Maks <strong id="chart-ram-max">--</strong></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- Quick Launch Hub (Akses Cepat) -->
           <div class="panel">
             <div class="panel-header">
               <div class="panel-title-wrap">
                 <h3 class="panel-title">Akses Cepat</h3>
-                <p class="panel-desc">Pintasan langsung ke aplikasi utama di jaringan Tailnet.</p>
+                <p class="panel-desc">Pintasan langsung ke aplikasi utama &amp; homelab di jaringan Tailnet.</p>
               </div>
               <button type="button" id="btn-toggle-links-editor" class="btn btn--sm" aria-expanded="false" aria-controls="links-editor-panel">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -286,6 +369,46 @@
                 </a>
               </div>
 
+              <!-- Secondary Compact Row: Homelab & AI Automation -->
+              <div class="quick-launch-subhead">Homelab &amp; Otomasi AI</div>
+              <div class="quick-launch-secondary">
+                <a id="link-n8n" class="launch-tile" href="#" target="_blank" rel="noopener noreferrer">
+                  <div class="launch-tile-head">
+                    <span class="launch-tile-title">n8n</span>
+                    <span class="launch-tile-port mono">:5443</span>
+                  </div>
+                  <span class="launch-tile-desc">Otomasi Workflow AI</span>
+                  <span id="url-display-n8n" class="launch-url mono">--</span>
+                </a>
+
+                <a id="link-adguard" class="launch-tile" href="#" target="_blank" rel="noopener noreferrer">
+                  <div class="launch-tile-head">
+                    <span class="launch-tile-title">AdGuard Home</span>
+                    <span class="launch-tile-port mono">:3443</span>
+                  </div>
+                  <span class="launch-tile-desc">DNS Ad-Blocker &amp; Filter</span>
+                  <span id="url-display-adguard" class="launch-url mono">--</span>
+                </a>
+
+                <a id="link-vaultwarden" class="launch-tile" href="#" target="_blank" rel="noopener noreferrer">
+                  <div class="launch-tile-head">
+                    <span class="launch-tile-title">Vaultwarden</span>
+                    <span class="launch-tile-port mono">:8243</span>
+                  </div>
+                  <span class="launch-tile-desc">Brankas Kata Sandi</span>
+                  <span id="url-display-vaultwarden" class="launch-url mono">--</span>
+                </a>
+
+                <a id="link-stirling-pdf" class="launch-tile" href="#" target="_blank" rel="noopener noreferrer">
+                  <div class="launch-tile-head">
+                    <span class="launch-tile-title">Stirling PDF</span>
+                    <span class="launch-tile-port mono">:8043</span>
+                  </div>
+                  <span class="launch-tile-desc">Pengolah Dokumen PDF</span>
+                  <span id="url-display-stirling-pdf" class="launch-url mono">--</span>
+                </a>
+              </div>
+
               <!-- Collapsible Tailnet URL Editor -->
               <div id="links-editor-panel" class="links-editor" hidden>
                 <form id="form-links" novalidate>
@@ -308,9 +431,29 @@
                       <input type="url" id="input-url-ninerouter" class="form-input mono" placeholder="https://poco-server.tailnet.ts.net:8443">
                     </div>
 
-                    <div class="form-field form-field--full">
+                    <div class="form-field">
                       <label for="input-url-uptimekuma" class="form-label">URL Uptime Kuma</label>
                       <input type="url" id="input-url-uptimekuma" class="form-input mono" placeholder="https://poco-server.tailnet.ts.net:9443">
+                    </div>
+
+                    <div class="form-field">
+                      <label for="input-url-n8n" class="form-label">URL n8n (:5443)</label>
+                      <input type="url" id="input-url-n8n" class="form-input mono" placeholder="https://poco-server.tailnet.ts.net:5443">
+                    </div>
+
+                    <div class="form-field">
+                      <label for="input-url-adguard" class="form-label">URL AdGuard Home (:3443)</label>
+                      <input type="url" id="input-url-adguard" class="form-input mono" placeholder="https://poco-server.tailnet.ts.net:3443">
+                    </div>
+
+                    <div class="form-field">
+                      <label for="input-url-vaultwarden" class="form-label">URL Vaultwarden (:8243)</label>
+                      <input type="url" id="input-url-vaultwarden" class="form-input mono" placeholder="https://poco-server.tailnet.ts.net:8243">
+                    </div>
+
+                    <div class="form-field form-field--full">
+                      <label for="input-url-stirling-pdf" class="form-label">URL Stirling PDF (:8043)</label>
+                      <input type="url" id="input-url-stirling-pdf" class="form-input mono" placeholder="https://poco-server.tailnet.ts.net:8043">
                     </div>
                   </div>
 
@@ -550,7 +693,7 @@
             <div class="panel-header">
               <div class="panel-title-wrap">
                 <h3 class="panel-title">Container Docker</h3>
-                <p class="panel-desc">Stack container 9Router, Uptime Kuma, dan layanan pendukung.</p>
+                <p class="panel-desc">Stack container 9Router, Uptime Kuma, Hosting, dan layanan Homelab.</p>
               </div>
               <span id="docker-count-badge" class="badge mono">-- berjalan</span>
             </div>
@@ -578,13 +721,181 @@
         </section>
 
         <!-- ==============================================================
-             VIEW 4: BACKUP & LOG (#view-maintenance)
+             VIEW 4: HOSTING & TUNNEL (#view-hosting)
+             ============================================================== -->
+        <section id="view-hosting" class="view-section" role="tabpanel" aria-labelledby="nav-hosting">
+          <header class="page-header">
+            <div class="page-title-group">
+              <h2 class="page-title">Hosting &amp; Tunnel</h2>
+              <p class="page-subtitle">Kelola Caddy Reverse Proxy, Cloudflare Tunnel, situs statis, dan konfigurasi Caddyfile.</p>
+            </div>
+            <div class="header-actions">
+              <button type="button" id="btn-refresh-hosting" class="btn btn--sm">Segarkan</button>
+              <button type="button" id="btn-hosting-reload" class="btn btn--sm">Reload Caddy</button>
+              <button type="button" id="btn-hosting-toggle" class="btn btn--sm btn--primary">Aktifkan Hosting</button>
+            </div>
+          </header>
+
+          <!-- Hosting Status Strip -->
+          <div class="panel" aria-label="Status Layanan Hosting">
+            <div class="hosting-status-strip">
+              <div class="hosting-stat-cell">
+                <span class="telemetry-label">Caddy Reverse Proxy</span>
+                <div class="hosting-stat-row">
+                  <span id="hosting-caddy-dot" class="status-dot"></span>
+                  <span id="hosting-caddy-badge" class="badge">--</span>
+                </div>
+                <span id="hosting-caddy-status" class="telemetry-sub mono">Memeriksa...</span>
+              </div>
+
+              <div class="hosting-stat-cell">
+                <span class="telemetry-label">Cloudflare Tunnel</span>
+                <div class="hosting-stat-row">
+                  <span id="hosting-cf-dot" class="status-dot"></span>
+                  <span id="hosting-cf-badge" class="badge">--</span>
+                </div>
+                <span id="hosting-cf-status" class="telemetry-sub mono">Memeriksa...</span>
+              </div>
+
+              <div class="hosting-stat-cell">
+                <span class="telemetry-label">Token Cloudflare</span>
+                <div class="hosting-stat-row">
+                  <span id="hosting-token-badge" class="badge">Memeriksa...</span>
+                </div>
+                <span class="telemetry-sub">Variabel <code class="mono">CLOUDFLARE_TUNNEL_TOKEN</code></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Static Sites List -->
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title-wrap">
+                <h3 class="panel-title">Situs Statis (<code class="mono">ubuntu/sites/</code>)</h3>
+                <p class="panel-desc">Direktori web statis yang siap dilayani melalui Caddy.</p>
+              </div>
+              <span id="hosting-sites-badge" class="badge mono">0 situs</span>
+            </div>
+
+            <div class="panel-body panel-body--flush">
+              <div class="data-table-wrap">
+                <table class="data-table" aria-label="Daftar Situs Statis">
+                  <thead>
+                    <tr>
+                      <th>Nama Direktori Situs</th>
+                      <th>Jumlah File</th>
+                      <th>Jalur Container</th>
+                    </tr>
+                  </thead>
+                  <tbody id="hosting-sites-tbody">
+                    <tr>
+                      <td colspan="3" class="table-empty">Memuat daftar situs statis...</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Caddyfile Editor -->
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title-wrap">
+                <h3 class="panel-title">Editor Caddyfile</h3>
+                <p class="panel-desc">Lokasi berkas: <code id="hosting-caddyfile-path" class="mono">--</code></p>
+              </div>
+            </div>
+
+            <div class="panel-body">
+              <div class="security-notice" role="note">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                  <line x1="12" y1="9" x2="12" y2="13"></line>
+                  <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                </svg>
+                <div>
+                  <strong>Peringatan Keamanan:</strong> Jangan pernah mem-proxy port layanan privat (<code class="mono">7777</code>, <code class="mono">8787</code>, <code class="mono">20128</code>, <code class="mono">3001</code>, <code class="mono">5678</code>, <code class="mono">8222</code>, <code class="mono">3000</code>) ke internet publik. Layanan admin tersebut wajib hanya diakses melalui jaringan privat Tailscale.
+                </div>
+              </div>
+
+              <label for="input-caddyfile" class="sr-only">Konfigurasi Caddyfile</label>
+              <textarea id="input-caddyfile" class="code-editor mono" rows="14" spellcheck="false" placeholder="# Memuat Caddyfile..."></textarea>
+
+              <div id="hosting-caddyfile-error" class="form-error-msg" hidden></div>
+
+              <div class="form-actions">
+                <span class="form-hint">Konfigurasi lama dicadangkan ke <code class="mono">Caddyfile.bak</code> sebelum validasi &amp; reload.</span>
+                <div class="header-actions">
+                  <button type="button" id="btn-reset-caddyfile" class="btn btn--sm btn--ghost">Kembalikan</button>
+                  <button type="button" id="btn-save-caddyfile" class="btn btn--sm btn--primary">Simpan &amp; Reload Caddy</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==============================================================
+             VIEW 5: TERMINAL (#view-terminal)
+             ============================================================== -->
+        <section id="view-terminal" class="view-section" role="tabpanel" aria-labelledby="nav-terminal">
+          <header class="page-header">
+            <div class="page-title-group">
+              <h2 class="page-title">Terminal Server</h2>
+              <p class="page-subtitle">Akses shell interaktif langsung ke Ubuntu POCO F4 melalui WebSocket PTY.</p>
+            </div>
+            <div class="header-actions">
+              <span class="term-status-pill" aria-live="polite">
+                <span id="term-status-dot" class="status-dot"></span>
+                <span id="term-status-text">Terputus</span>
+              </span>
+              <button type="button" id="btn-term-reconnect" class="btn btn--sm">Reconnect</button>
+              <button type="button" id="btn-term-clear" class="btn btn--sm">Clear</button>
+            </div>
+          </header>
+
+          <div class="panel terminal-panel">
+            <!-- Quick Command Chips -->
+            <div class="terminal-chips" aria-label="Pintasan Perintah Cepat">
+              <span class="terminal-chips-label">Pintasan:</span>
+              <button type="button" id="chip-cmd-docker-ps" class="cmd-chip mono" data-cmd="docker ps">docker ps</button>
+              <button type="button" id="chip-cmd-free" class="cmd-chip mono" data-cmd="free -h">free -h</button>
+              <button type="button" id="chip-cmd-df" class="cmd-chip mono" data-cmd="df -h">df -h</button>
+              <button type="button" id="chip-cmd-hermes-doctor" class="cmd-chip mono" data-cmd="hermes doctor">hermes doctor</button>
+              <button type="button" id="chip-cmd-bypass" class="cmd-chip mono" data-cmd="cat /proc/bypass_charging">cat /proc/bypass_charging</button>
+              <button type="button" id="chip-cmd-uptime" class="cmd-chip mono" data-cmd="uptime">uptime</button>
+            </div>
+
+            <!-- Terminal Output Console -->
+            <pre id="terminal-output" class="terminal-console mono" tabindex="0" aria-label="Keluaran Terminal"></pre>
+
+            <!-- Interactive Command Input Bar -->
+            <form id="form-terminal-input" class="terminal-input-bar" autocomplete="off">
+              <span class="terminal-prompt mono" aria-hidden="true">$</span>
+              <label for="terminal-input" class="sr-only">Masukkan Perintah Shell</label>
+              <input
+                type="text"
+                id="terminal-input"
+                class="terminal-input mono"
+                autocomplete="off"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck="false"
+                placeholder="Ketik perintah lalu tekan Enter (Panah Atas/Bawah untuk riwayat)..."
+              >
+              <button type="button" id="btn-term-ctrlc" class="btn btn--xs btn--ghost mono" title="Kirim sinyal interupsi Ctrl+C">^C</button>
+              <button type="submit" id="btn-term-send" class="btn btn--xs btn--primary">Kirim</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- ==============================================================
+             VIEW 6: SISTEM, BACKUP & LOG (#view-maintenance)
              ============================================================== -->
         <section id="view-maintenance" class="view-section" role="tabpanel" aria-labelledby="nav-maintenance">
           <header class="page-header">
             <div class="page-title-group">
-              <h2 class="page-title">Backup &amp; Log</h2>
-              <p class="page-subtitle">Arsip cadangan otomatis, pembaca log langsung, dan pemeliharaan sistem.</p>
+              <h2 class="page-title">Sistem, Backup &amp; Log</h2>
+              <p class="page-subtitle">Arsip cadangan otomatis, pembaca log langsung, pembaruan POCO Panel, dan pemeliharaan sistem.</p>
             </div>
           </header>
 
@@ -626,7 +937,7 @@
             <div class="panel-header">
               <div class="panel-title-wrap">
                 <h3 class="panel-title">Log Langsung</h3>
-                <p class="panel-desc">Inspeksi keluaran journald, container Docker, dan skrip pemeliharaan.</p>
+                <p class="panel-desc">Inspeksi keluaran journald, container Docker, Hosting, Homelab, dan skrip pemeliharaan.</p>
               </div>
               <span id="log-line-count" class="badge mono">0 baris</span>
             </div>
@@ -635,11 +946,17 @@
               <div class="log-toolbar">
                 <div class="log-toolbar-left">
                   <label for="select-log-source" class="sr-only">Sumber Log</label>
-                  <select id="select-log-source" class="form-select">
+                  <select id="select-log-source" data-testid="log-source-select" class="form-select">
                     <option value="hermes-webui">hermes-webui (Hermes WebUI)</option>
                     <option value="hermes-gateway">hermes-gateway (Hermes Gateway)</option>
                     <option value="9router">9router (Docker 9Router)</option>
                     <option value="uptime-kuma">uptime-kuma (Uptime Kuma)</option>
+                    <option value="caddy">caddy (Caddy Reverse Proxy)</option>
+                    <option value="cloudflared">cloudflared (Cloudflare Tunnel)</option>
+                    <option value="n8n">n8n (Otomasi Workflow)</option>
+                    <option value="adguardhome">adguardhome (AdGuard Home DNS)</option>
+                    <option value="vaultwarden">vaultwarden (Vaultwarden)</option>
+                    <option value="stirling-pdf">stirling-pdf (Stirling PDF)</option>
                     <option value="backup">backup (Backup Otomatis)</option>
                     <option value="docker-maintenance">docker-maintenance (Docker Maint)</option>
                     <option value="poco-panel">poco-panel (POCO Panel)</option>
@@ -661,6 +978,47 @@
               </div>
 
               <pre id="log-viewer-output" class="log-console" aria-live="off">Memuat log...</pre>
+            </div>
+          </div>
+
+          <!-- Auto-Update POCO Panel -->
+          <div id="panel-update" class="panel">
+            <div class="panel-header">
+              <div class="panel-title-wrap">
+                <h3 class="panel-title">Update POCO Panel</h3>
+                <p class="panel-desc">Periksa dan terapkan rilis binary POCO Panel terbaru langsung dari GitHub Releases.</p>
+              </div>
+              <span id="update-status-badge" class="badge">Belum diperiksa</span>
+            </div>
+
+            <div class="panel-body">
+              <div class="update-meta-grid">
+                <div class="update-meta-item">
+                  <span class="kv-label">Versi Terpasang</span>
+                  <strong id="update-current-version" class="update-meta-val mono">--</strong>
+                </div>
+                <div class="update-meta-item">
+                  <span class="kv-label">Versi Terbaru</span>
+                  <strong id="update-latest-version" class="update-meta-val mono">--</strong>
+                </div>
+                <div class="update-meta-item">
+                  <span class="kv-label">Target Arsitektur</span>
+                  <strong id="update-arch" class="update-meta-val mono">--</strong>
+                </div>
+              </div>
+
+              <div id="update-notes-wrap" class="update-notes-wrap" hidden>
+                <div id="update-notes" class="update-notes"></div>
+                <a id="update-release-link" class="update-release-link mono" href="#" target="_blank" rel="noopener noreferrer" hidden>Buka halaman rilis GitHub ↗</a>
+              </div>
+
+              <div class="form-actions">
+                <span id="update-repo-label" class="form-hint mono">Repo: Zakkkk223/poco-f4-homeserver</span>
+                <div class="header-actions">
+                  <button type="button" id="btn-check-update" class="btn btn--sm">Cek Update</button>
+                  <button type="button" id="btn-apply-update" class="btn btn--sm btn--primary">Update Sekarang</button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -712,7 +1070,7 @@
       </div>
     </main>
 
-    <!-- Mobile Fixed Bottom Tab Bar (< 820px) -->
+    <!-- Mobile Fixed Bottom Tab Bar (< 820px) — 6 Compact Tabs -->
     <nav class="mobile-bottom-nav" role="tablist" aria-label="Navigasi Mobile">
       <button type="button" id="tab-overview" class="mobile-tab is-active" data-view="overview" role="tab" aria-selected="true" aria-controls="view-overview">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -741,6 +1099,23 @@
         <span>Layanan</span>
       </button>
 
+      <button type="button" id="tab-hosting" class="mobile-tab" data-view="hosting" role="tab" aria-selected="false" aria-controls="view-hosting">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"></circle>
+          <line x1="3" y1="12" x2="21" y2="12"></line>
+          <path d="M12 3a14.5 14.5 0 0 1 0 18a14.5 14.5 0 0 1 0-18z"></path>
+        </svg>
+        <span>Hosting</span>
+      </button>
+
+      <button type="button" id="tab-terminal" class="mobile-tab" data-view="terminal" role="tab" aria-selected="false" aria-controls="view-terminal">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="4 17 10 11 4 5"></polyline>
+          <line x1="12" y1="19" x2="20" y2="19"></line>
+        </svg>
+        <span>Terminal</span>
+      </button>
+
       <button type="button" id="tab-maintenance" class="mobile-tab" data-view="maintenance" role="tab" aria-selected="false" aria-controls="view-maintenance">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
@@ -748,7 +1123,7 @@
           <line x1="8" y1="13" x2="16" y2="13"></line>
           <line x1="8" y1="17" x2="13" y2="17"></line>
         </svg>
-        <span>Backup</span>
+        <span>Sistem</span>
       </button>
     </nav>
   </div>
@@ -795,6 +1170,30 @@
       <div class="modal-footer">
         <button type="button" id="btn-copy-output" class="btn btn--sm">Salin</button>
         <button type="button" id="btn-close-output-footer" class="btn btn--sm btn--primary">Tutup</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       MODAL: UPDATE POCO PANEL CONFIRMATION
+       ==================================================================== -->
+  <div id="modal-update" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-update-title" hidden>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="modal-update-title" class="modal-title">Konfirmasi Update POCO Panel</h3>
+        <button type="button" id="btn-close-update" class="btn btn--xs btn--ghost" aria-label="Tutup">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="modal-update-desc" style="margin:0 0 10px;font-size:0.9rem;color:var(--text-primary);">
+          Apakah Anda yakin ingin memperbarui binary <strong>POCO Panel</strong> sekarang?
+        </p>
+        <p style="margin:0;font-size:0.82rem;color:var(--text-secondary);">
+          Binary lama akan dicadangkan otomatis (<code class="mono">.bak</code>), diverifikasi header ELF-nya, lalu layanan <code class="mono">poco-panel</code> akan dimulai ulang singkat.
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-cancel-update" class="btn btn--sm">Batal</button>
+        <button type="button" id="btn-confirm-update" class="btn btn--sm btn--primary">Ya, Update Sekarang</button>
       </div>
     </div>
   </div>

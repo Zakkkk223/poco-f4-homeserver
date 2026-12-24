@@ -13,10 +13,12 @@ use sysinfo::{Disks, Networks, System};
 
 use crate::models::{
     is_allowed_action, is_allowed_log_source, is_allowed_service_action, is_allowed_systemd_unit,
-    validate_docker_name, validate_http_url, validate_tailnet_host, ActionResponse, BackupEntry,
-    BackupsResponse, BatteryInfo, DiskInfo, DockerContainerInfo, LinksConfig, LinksRequest,
-    LogsResponse, NetworkInfo, OverviewResponse, PowerConfigRequest, PowerConfigResponse, RamInfo,
-    ServicesResponse, SystemdServiceInfo, ZramInfo, SYSTEMD_UNITS,
+    validate_caddyfile_content, validate_docker_name, validate_http_url, validate_tailnet_host,
+    ActionResponse, BackupEntry, BackupsResponse, BatteryInfo, DiskInfo, DockerContainerInfo,
+    HostingActionResponse, HostingContainerStatus, HostingSiteInfo, HostingStatusResponse,
+    HostingToggleResponse, LinksConfig, LinksRequest, LogsResponse, NetworkInfo, OverviewResponse,
+    PowerConfigRequest, PowerConfigResponse, RamInfo, ServicesResponse, SystemdServiceInfo,
+    UpdateApplyResponse, UpdateCheckResponse, ZramInfo, APP_VERSION, SYSTEMD_UNITS,
 };
 
 #[derive(Debug)]
@@ -281,6 +283,26 @@ pub fn load_links() -> LinksConfig {
                     cfg.uptime_kuma = s.trim().to_string();
                 }
             }
+            if let Some(s) = v.get("n8n").and_then(|x| x.as_str()) {
+                if validate_http_url(s, "n8n").is_ok() {
+                    cfg.n8n = s.trim().to_string();
+                }
+            }
+            if let Some(s) = v.get("adguard").and_then(|x| x.as_str()) {
+                if validate_http_url(s, "adguard").is_ok() {
+                    cfg.adguard = s.trim().to_string();
+                }
+            }
+            if let Some(s) = v.get("vaultwarden").and_then(|x| x.as_str()) {
+                if validate_http_url(s, "vaultwarden").is_ok() {
+                    cfg.vaultwarden = s.trim().to_string();
+                }
+            }
+            if let Some(s) = v.get("stirling_pdf").and_then(|x| x.as_str()) {
+                if validate_http_url(s, "stirling_pdf").is_ok() {
+                    cfg.stirling_pdf = s.trim().to_string();
+                }
+            }
         }
     }
     cfg
@@ -311,6 +333,28 @@ pub fn save_links(req: &LinksRequest) -> Result<LinksConfig, DriverError> {
                 validate_http_url(u, "uptime_kuma").map_err(DriverError::Validation)?;
         }
     }
+    if let Some(ref u) = req.n8n {
+        if !u.trim().is_empty() {
+            cfg.n8n = validate_http_url(u, "n8n").map_err(DriverError::Validation)?;
+        }
+    }
+    if let Some(ref u) = req.adguard {
+        if !u.trim().is_empty() {
+            cfg.adguard = validate_http_url(u, "adguard").map_err(DriverError::Validation)?;
+        }
+    }
+    if let Some(ref u) = req.vaultwarden {
+        if !u.trim().is_empty() {
+            cfg.vaultwarden =
+                validate_http_url(u, "vaultwarden").map_err(DriverError::Validation)?;
+        }
+    }
+    if let Some(ref u) = req.stirling_pdf {
+        if !u.trim().is_empty() {
+            cfg.stirling_pdf =
+                validate_http_url(u, "stirling_pdf").map_err(DriverError::Validation)?;
+        }
+    }
 
     fs::create_dir_all(config_dir())
         .map_err(|e| DriverError::Execution(format!("Gagal membuat ~/.config: {e}")))?;
@@ -321,6 +365,61 @@ pub fn save_links(req: &LinksRequest) -> Result<LinksConfig, DriverError> {
     .map_err(|e| DriverError::Execution(format!("Gagal menyimpan links: {e}")))?;
 
     Ok(cfg)
+}
+
+pub fn configured_panel_repo() -> String {
+    if let Ok(raw) = std::env::var("POCO_PANEL_REPO") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty()
+            && trimmed.contains('/')
+            && trimmed
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+        {
+            return trimmed.to_string();
+        }
+    }
+    "Zakkkk223/poco-f4-homeserver".to_string()
+}
+
+fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let cleaned = raw.trim().trim_start_matches('v').split('-').next()?;
+    let mut parts = cleaned.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+fn is_newer_version(current: &str, latest: &str) -> bool {
+    match (parse_semver(current), parse_semver(latest)) {
+        (Some(c), Some(l)) => l > c,
+        _ => false,
+    }
+}
+
+fn count_files_recursive(dir: &Path, depth: usize) -> usize {
+    if depth > 8 {
+        return 0;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut count = 0usize;
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_file() {
+            count += 1;
+        } else if ft.is_dir() {
+            count += count_files_recursive(&entry.path(), depth + 1);
+        }
+    }
+    count
 }
 
 // ---------------------------------------------------------------------------
@@ -339,6 +438,12 @@ pub trait SystemDriver: Send + Sync {
     fn get_logs(&self, source: &str, lines: usize) -> Result<LogsResponse, DriverError>;
     fn get_backups(&self) -> BackupsResponse;
     fn run_action(&self, action: &str) -> Result<ActionResponse, DriverError>;
+    fn get_hosting_status(&self) -> HostingStatusResponse;
+    fn save_caddyfile(&self, content: &str) -> Result<HostingActionResponse, DriverError>;
+    fn reload_caddy(&self) -> Result<HostingActionResponse, DriverError>;
+    fn toggle_hosting(&self, enabled: bool) -> Result<HostingToggleResponse, DriverError>;
+    fn check_update(&self) -> UpdateCheckResponse;
+    fn apply_update(&self) -> Result<UpdateApplyResponse, DriverError>;
 }
 
 // ---------------------------------------------------------------------------
@@ -356,6 +461,13 @@ struct DemoState {
     docker_state: Vec<DockerContainerInfo>,
     backups: Vec<BackupEntry>,
     logs: HashMap<String, Vec<String>>,
+    caddy_running: bool,
+    caddy_status: String,
+    cloudflared_running: bool,
+    cloudflared_status: String,
+    tunnel_configured: bool,
+    caddyfile: String,
+    sites: Vec<HostingSiteInfo>,
 }
 
 pub struct DemoSystemDriver {
@@ -460,6 +572,38 @@ impl DemoSystemDriver {
             ],
         );
         logs.insert(
+            "n8n".to_string(),
+            vec![
+                "2026-12-23 11:38:10 [INFO] n8n ready on 0.0.0.0:5678 (SQLite mode)".to_string(),
+                "2026-12-23 11:48:02 [INFO] Executed workflow 'Daily Hermes Digest' in 412ms"
+                    .to_string(),
+            ],
+        );
+        logs.insert(
+            "adguardhome".to_string(),
+            vec![
+                "2026-12-23 11:35:00 [INFO] AdGuard Home web UI listening on 127.0.0.1:3000"
+                    .to_string(),
+                "2026-12-23 11:49:15 [INFO] DNS queries blocked today: 1,842 (23.4%)".to_string(),
+            ],
+        );
+        logs.insert(
+            "vaultwarden".to_string(),
+            vec![
+                "2026-12-23 11:36:12 [INFO] Rocket has launched from http://0.0.0.0:80 (mapped 127.0.0.1:8222)".to_string(),
+                "2026-12-23 11:47:41 [INFO] Sync vault completed for user@tailnet (200 OK)"
+                    .to_string(),
+            ],
+        );
+        logs.insert(
+            "stirling-pdf".to_string(),
+            vec![
+                "2026-12-23 11:37:05 [INFO] Stirling-PDF started on port 8080 (mapped 127.0.0.1:8085)"
+                    .to_string(),
+                "2026-12-23 11:46:19 [INFO] PDF merge job completed (3 files -> 1.4MB)".to_string(),
+            ],
+        );
+        logs.insert(
             "backup".to_string(),
             vec![
                 "[2026-12-23 03:00:01] Memulai backup POCO F4 Home Server...".to_string(),
@@ -484,6 +628,39 @@ impl DemoSystemDriver {
             ],
         );
 
+        let default_caddyfile = concat!(
+            "# Caddyfile — Reverse Proxy POCO F4 Home Server (di belakang Cloudflare Tunnel)\n",
+            "# JANGAN proxy port admin privat (7777, 8787, 20128, 3001, 5678, 8222, 3000)!\n",
+            "\n",
+            "{\n",
+            "\tauto_https off\n",
+            "}\n",
+            "\n",
+            ":80 {\n",
+            "\tencode zstd gzip\n",
+            "\troot * /srv/sites/default\n",
+            "\tfile_server\n",
+            "\n",
+            "\theader {\n",
+            "\t\tX-Content-Type-Options \"nosniff\"\n",
+            "\t\tX-Frame-Options \"SAMEORIGIN\"\n",
+            "\t\tReferrer-Policy \"strict-origin-when-cross-origin\"\n",
+            "\t}\n",
+            "}\n",
+        )
+        .to_string();
+
+        let sites = vec![
+            HostingSiteInfo {
+                name: "default".to_string(),
+                files_count: 3,
+            },
+            HostingSiteInfo {
+                name: "portfolio".to_string(),
+                files_count: 8,
+            },
+        ];
+
         Self {
             state: Mutex::new(DemoState {
                 started_at: Instant::now(),
@@ -496,6 +673,13 @@ impl DemoSystemDriver {
                 docker_state,
                 backups,
                 logs,
+                caddy_running: true,
+                caddy_status: "Up 4 days".to_string(),
+                cloudflared_running: true,
+                cloudflared_status: "Up 4 days".to_string(),
+                tunnel_configured: true,
+                caddyfile: default_caddyfile,
+                sites,
             }),
         }
     }
@@ -815,6 +999,126 @@ impl SystemDriver for DemoSystemDriver {
             action: action.to_string(),
             output,
             timestamp: ts,
+        })
+    }
+
+    fn get_hosting_status(&self) -> HostingStatusResponse {
+        let st = self.state.lock().unwrap();
+        HostingStatusResponse {
+            mode: "demo".to_string(),
+            caddy: HostingContainerStatus {
+                running: st.caddy_running,
+                status: st.caddy_status.clone(),
+            },
+            cloudflared: HostingContainerStatus {
+                running: st.cloudflared_running,
+                status: st.cloudflared_status.clone(),
+            },
+            tunnel_configured: st.tunnel_configured,
+            caddyfile: st.caddyfile.clone(),
+            caddyfile_path: "/home/server/stacks/homeserver/caddy/Caddyfile".to_string(),
+            sites: st.sites.clone(),
+        }
+    }
+
+    fn save_caddyfile(&self, content: &str) -> Result<HostingActionResponse, DriverError> {
+        validate_caddyfile_content(content).map_err(DriverError::Validation)?;
+        let mut st = self.state.lock().unwrap();
+        st.caddyfile = content.to_string();
+        st.logs.entry("caddy".to_string()).or_default().push(format!(
+            "{} [INFO] Caddyfile diperbarui & konfigurasi di-reload (mode demo)",
+            now_iso()
+        ));
+        Ok(HostingActionResponse {
+            ok: true,
+            output: "[DEMO] Caddyfile disimpan (backup Caddyfile.bak), validasi OK, dan Caddy berhasil di-reload."
+                .to_string(),
+        })
+    }
+
+    fn reload_caddy(&self) -> Result<HostingActionResponse, DriverError> {
+        let mut st = self.state.lock().unwrap();
+        if !st.caddy_running {
+            return Ok(HostingActionResponse {
+                ok: false,
+                output: "[DEMO] Container caddy sedang berhenti. Aktifkan Hosting terlebih dahulu."
+                    .to_string(),
+            });
+        }
+        st.logs.entry("caddy".to_string()).or_default().push(format!(
+            "{} [INFO] Caddy configuration reloaded cleanly (mode demo)",
+            now_iso()
+        ));
+        Ok(HostingActionResponse {
+            ok: true,
+            output: "[DEMO] Caddy berhasil di-reload tanpa downtime.".to_string(),
+        })
+    }
+
+    fn toggle_hosting(&self, enabled: bool) -> Result<HostingToggleResponse, DriverError> {
+        let mut st = self.state.lock().unwrap();
+        st.caddy_running = enabled;
+        st.cloudflared_running = enabled;
+        if enabled {
+            st.caddy_status = "Up Less than a second".to_string();
+            st.cloudflared_status = "Up Less than a second".to_string();
+        } else {
+            st.caddy_status = "Exited (0) Just now".to_string();
+            st.cloudflared_status = "Exited (0) Just now".to_string();
+        }
+        let action_label = if enabled { "diaktifkan" } else { "dihentikan" };
+        st.logs.entry("poco-panel".to_string()).or_default().push(format!(
+            "{} [INFO] Hosting profile (caddy + cloudflared) {} (mode demo)",
+            now_iso(),
+            action_label
+        ));
+        let status = HostingStatusResponse {
+            mode: "demo".to_string(),
+            caddy: HostingContainerStatus {
+                running: st.caddy_running,
+                status: st.caddy_status.clone(),
+            },
+            cloudflared: HostingContainerStatus {
+                running: st.cloudflared_running,
+                status: st.cloudflared_status.clone(),
+            },
+            tunnel_configured: st.tunnel_configured,
+            caddyfile: st.caddyfile.clone(),
+            caddyfile_path: "/home/server/stacks/homeserver/caddy/Caddyfile".to_string(),
+            sites: st.sites.clone(),
+        };
+        Ok(HostingToggleResponse {
+            ok: true,
+            output: format!("[DEMO] Stack Hosting (Caddy & Cloudflare Tunnel) berhasil {action_label}."),
+            status,
+        })
+    }
+
+    fn check_update(&self) -> UpdateCheckResponse {
+        let repo = configured_panel_repo();
+        UpdateCheckResponse {
+            current_version: APP_VERSION.to_string(),
+            latest_version: APP_VERSION.to_string(),
+            update_available: false,
+            repo: repo.clone(),
+            arch: "aarch64".to_string(),
+            release_url: format!("https://github.com/{repo}/releases"),
+            notes: "Mode demo: POCO Panel sudah menggunakan versi terbaru.".to_string(),
+        }
+    }
+
+    fn apply_update(&self) -> Result<UpdateApplyResponse, DriverError> {
+        let mut st = self.state.lock().unwrap();
+        st.logs.entry("poco-panel".to_string()).or_default().push(format!(
+            "{} [INFO] Simulasi auto-update POCO Panel selesai (mode demo)",
+            now_iso()
+        ));
+        Ok(UpdateApplyResponse {
+            ok: true,
+            output: format!(
+                "[DEMO] Simulasi auto-update POCO Panel v{APP_VERSION} selesai. Binary tidak diganti pada mode demo."
+            ),
+            restarting: false,
         })
     }
 }
@@ -1291,7 +1595,8 @@ impl SystemDriver for LiveSystemDriver {
                     Err(e) => vec![format!("Gagal membaca journalctl: {e}")],
                 }
             }
-            "9router" | "uptime-kuma" | "caddy" | "cloudflared" => {
+            "9router" | "uptime-kuma" | "caddy" | "cloudflared" | "n8n" | "adguardhome"
+            | "vaultwarden" | "stirling-pdf" => {
                 match Self::run_cmd("docker", &["logs", "--tail", &n_str, source], 6) {
                     Ok((_, out, err)) => {
                         let mut v: Vec<String> = out.lines().map(|l| l.to_string()).collect();
@@ -1471,6 +1776,546 @@ impl SystemDriver for LiveSystemDriver {
             output,
             timestamp: ts,
         })
+    }
+
+    fn get_hosting_status(&self) -> HostingStatusResponse {
+        let compose_dir = Self::find_compose_dir();
+        let caddyfile_path = compose_dir.join("caddy").join("Caddyfile");
+        let caddyfile = fs::read_to_string(&caddyfile_path).unwrap_or_default();
+
+        let containers = Self::read_docker_containers();
+        let container_status = |name: &str| -> HostingContainerStatus {
+            if let Some(c) = containers.iter().find(|c| c.name == name) {
+                HostingContainerStatus {
+                    running: c.state == "running",
+                    status: c.status.clone(),
+                }
+            } else {
+                HostingContainerStatus {
+                    running: false,
+                    status: "Not created".to_string(),
+                }
+            }
+        };
+
+        let env_map = parse_env_file(&compose_dir.join(".env"));
+        let env_token = env_map
+            .get("CLOUDFLARE_TUNNEL_TOKEN")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var("CLOUDFLARE_TUNNEL_TOKEN")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+        let tunnel_configured = env_token
+            .as_deref()
+            .is_some_and(|t| !t.is_empty() && !t.starts_with("ISI_"));
+
+        let sites_dir = compose_dir.join("sites");
+        let mut sites = Vec::new();
+        if let Ok(rd) = fs::read_dir(&sites_dir) {
+            for entry in rd.flatten() {
+                if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let files_count = count_files_recursive(&entry.path(), 0);
+                    sites.push(HostingSiteInfo { name, files_count });
+                }
+            }
+        }
+        sites.sort_by(|a, b| a.name.cmp(&b.name));
+
+        HostingStatusResponse {
+            mode: "live".to_string(),
+            caddy: container_status("caddy"),
+            cloudflared: container_status("cloudflared"),
+            tunnel_configured,
+            caddyfile,
+            caddyfile_path: caddyfile_path.to_string_lossy().to_string(),
+            sites,
+        }
+    }
+
+    fn save_caddyfile(&self, content: &str) -> Result<HostingActionResponse, DriverError> {
+        validate_caddyfile_content(content).map_err(DriverError::Validation)?;
+
+        let compose_dir = Self::find_compose_dir();
+        let caddy_dir = compose_dir.join("caddy");
+        fs::create_dir_all(&caddy_dir)
+            .map_err(|e| DriverError::Execution(format!("Gagal membuat direktori caddy: {e}")))?;
+
+        let caddyfile_path = caddy_dir.join("Caddyfile");
+        let backup_path = caddy_dir.join("Caddyfile.bak");
+        let had_existing = caddyfile_path.is_file();
+        if had_existing {
+            fs::copy(&caddyfile_path, &backup_path).map_err(|e| {
+                DriverError::Execution(format!("Gagal membuat backup Caddyfile.bak: {e}"))
+            })?;
+        }
+
+        fs::write(&caddyfile_path, content)
+            .map_err(|e| DriverError::Execution(format!("Gagal menulis Caddyfile: {e}")))?;
+
+        let containers = Self::read_docker_containers();
+        let caddy_running = containers
+            .iter()
+            .any(|c| c.name == "caddy" && c.state == "running");
+
+        if !caddy_running {
+            return Ok(HostingActionResponse {
+                ok: true,
+                output: "Caddyfile berhasil disimpan (backup Caddyfile.bak dibuat). Container caddy sedang tidak aktif; konfigurasi akan diterapkan saat Hosting diaktifkan.".to_string(),
+            });
+        }
+
+        match Self::run_cmd(
+            "docker",
+            &[
+                "exec",
+                "caddy",
+                "caddy",
+                "validate",
+                "--config",
+                "/etc/caddy/Caddyfile",
+                "--adapter",
+                "caddyfile",
+            ],
+            15,
+        ) {
+            Ok((0, _, _)) => {}
+            Ok((_, out, err)) => {
+                if had_existing {
+                    let _ = fs::copy(&backup_path, &caddyfile_path);
+                }
+                let detail = format!("{out}{err}").trim().to_string();
+                return Err(DriverError::Validation(format!(
+                    "Validasi Caddyfile gagal (dikembalikan ke Caddyfile.bak): {detail}"
+                )));
+            }
+            Err(e) => {
+                if had_existing {
+                    let _ = fs::copy(&backup_path, &caddyfile_path);
+                }
+                return Err(DriverError::Execution(format!(
+                    "Gagal memvalidasi Caddyfile (dikembalikan ke Caddyfile.bak): {e}"
+                )));
+            }
+        }
+
+        match Self::run_cmd(
+            "docker",
+            &[
+                "exec",
+                "caddy",
+                "caddy",
+                "reload",
+                "--config",
+                "/etc/caddy/Caddyfile",
+                "--adapter",
+                "caddyfile",
+            ],
+            15,
+        ) {
+            Ok((0, out, err)) => {
+                let msg = format!("{out}{err}").trim().to_string();
+                Ok(HostingActionResponse {
+                    ok: true,
+                    output: if msg.is_empty() {
+                        "Caddyfile berhasil disimpan, divalidasi, dan Caddy di-reload.".to_string()
+                    } else {
+                        msg
+                    },
+                })
+            }
+            Ok((_, out, err)) => Ok(HostingActionResponse {
+                ok: false,
+                output: format!(
+                    "Caddyfile tersimpan tetapi reload Caddy gagal: {}",
+                    format!("{out}{err}").trim()
+                ),
+            }),
+            Err(e) => Ok(HostingActionResponse {
+                ok: false,
+                output: format!("Caddyfile tersimpan tetapi reload Caddy gagal: {e}"),
+            }),
+        }
+    }
+
+    fn reload_caddy(&self) -> Result<HostingActionResponse, DriverError> {
+        match Self::run_cmd(
+            "docker",
+            &[
+                "exec",
+                "caddy",
+                "caddy",
+                "reload",
+                "--config",
+                "/etc/caddy/Caddyfile",
+                "--adapter",
+                "caddyfile",
+            ],
+            15,
+        ) {
+            Ok((0, out, err)) => {
+                let msg = format!("{out}{err}").trim().to_string();
+                Ok(HostingActionResponse {
+                    ok: true,
+                    output: if msg.is_empty() {
+                        "Caddy berhasil di-reload.".to_string()
+                    } else {
+                        msg
+                    },
+                })
+            }
+            Ok((_, out, err)) => Ok(HostingActionResponse {
+                ok: false,
+                output: format!("{out}{err}").trim().to_string(),
+            }),
+            Err(e) => Ok(HostingActionResponse {
+                ok: false,
+                output: e.to_string(),
+            }),
+        }
+    }
+
+    fn toggle_hosting(&self, enabled: bool) -> Result<HostingToggleResponse, DriverError> {
+        let compose_dir = Self::find_compose_dir();
+        let compose_file = compose_dir.join("docker-compose.yml");
+        let cf = compose_file.to_string_lossy().to_string();
+
+        let args: Vec<&str> = if enabled {
+            vec![
+                "compose",
+                "-f",
+                &cf,
+                "--profile",
+                "hosting",
+                "up",
+                "-d",
+                "caddy",
+                "cloudflared",
+            ]
+        } else {
+            vec![
+                "compose",
+                "-f",
+                &cf,
+                "--profile",
+                "hosting",
+                "stop",
+                "caddy",
+                "cloudflared",
+            ]
+        };
+
+        let (ok, output) = match Self::run_cmd("docker", &args, 60) {
+            Ok((code, out, err)) => {
+                let combined = format!("{out}{err}").trim().to_string();
+                let msg = if combined.is_empty() {
+                    if enabled {
+                        "Stack Hosting berhasil diaktifkan.".to_string()
+                    } else {
+                        "Stack Hosting berhasil dihentikan.".to_string()
+                    }
+                } else {
+                    combined
+                };
+                (code == 0, msg)
+            }
+            Err(e) => (false, e.to_string()),
+        };
+
+        Ok(HostingToggleResponse {
+            ok,
+            output,
+            status: self.get_hosting_status(),
+        })
+    }
+
+    fn check_update(&self) -> UpdateCheckResponse {
+        let repo = configured_panel_repo();
+        let arch = std::env::consts::ARCH.to_string();
+        let fallback_url = format!("https://github.com/{repo}/releases");
+
+        let Some(release) = Self::fetch_latest_github_release(&repo) else {
+            return UpdateCheckResponse {
+                current_version: APP_VERSION.to_string(),
+                latest_version: APP_VERSION.to_string(),
+                update_available: false,
+                repo,
+                arch,
+                release_url: fallback_url,
+                notes: "Belum ada rilis GitHub yang tersedia atau server sedang offline."
+                    .to_string(),
+            };
+        };
+
+        let tag_raw = release
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(APP_VERSION);
+        let latest_version = tag_raw.trim().trim_start_matches('v').to_string();
+        let release_url = release
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&fallback_url)
+            .to_string();
+        let notes_raw = release
+            .get("body")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let notes: String = notes_raw.chars().take(2000).collect();
+
+        let update_available = is_newer_version(APP_VERSION, &latest_version);
+
+        UpdateCheckResponse {
+            current_version: APP_VERSION.to_string(),
+            latest_version,
+            update_available,
+            repo,
+            arch,
+            release_url,
+            notes,
+        }
+    }
+
+    fn apply_update(&self) -> Result<UpdateApplyResponse, DriverError> {
+        let repo = configured_panel_repo();
+        let arch = std::env::consts::ARCH;
+
+        let Some(release) = Self::fetch_latest_github_release(&repo) else {
+            return Ok(UpdateApplyResponse {
+                ok: false,
+                output: format!(
+                    "Tidak dapat mengambil informasi rilis terbaru dari GitHub ({repo}). Pastikan koneksi internet aktif dan rilis sudah dipublikasikan."
+                ),
+                restarting: false,
+            });
+        };
+
+        let tag = release
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("latest")
+            .to_string();
+
+        let assets = release
+            .get("assets")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        let expected_exact = format!("poco-panel-linux-{arch}");
+        let selected_asset = assets
+            .iter()
+            .find(|a| {
+                a.get("name")
+                    .and_then(|n| n.as_str())
+                    .is_some_and(|n| n == expected_exact)
+            })
+            .or_else(|| {
+                assets.iter().find(|a| {
+                    a.get("name").and_then(|n| n.as_str()).is_some_and(|n| {
+                        let lower = n.to_ascii_lowercase();
+                        lower.contains("poco-panel")
+                            && lower.contains(arch)
+                            && !lower.ends_with(".sha256")
+                            && !lower.ends_with(".sig")
+                            && !lower.ends_with(".txt")
+                    })
+                })
+            });
+
+        let Some(asset) = selected_asset else {
+            return Ok(UpdateApplyResponse {
+                ok: false,
+                output: format!(
+                    "Asset binary untuk arsitektur '{arch}' tidak ditemukan pada rilis {tag}."
+                ),
+                restarting: false,
+            });
+        };
+
+        let asset_name = asset
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("poco-panel");
+        let Some(download_url) = asset
+            .get("browser_download_url")
+            .and_then(|v| v.as_str())
+        else {
+            return Ok(UpdateApplyResponse {
+                ok: false,
+                output: "URL unduhan asset tidak ditemukan pada metadata rilis.".to_string(),
+                restarting: false,
+            });
+        };
+
+        let current_exe = std::env::current_exe().map_err(|e| {
+            DriverError::Execution(format!("Gagal menentukan lokasi binary saat ini: {e}"))
+        })?;
+        let new_path = current_exe.with_extension("new");
+        let bak_path = current_exe.with_extension("bak");
+        let new_path_str = new_path.to_string_lossy().to_string();
+
+        let mut curl_args: Vec<String> = vec![
+            "-fsSL".to_string(),
+            "--max-time".to_string(),
+            "60".to_string(),
+            "-H".to_string(),
+            format!("User-Agent: poco-panel/{APP_VERSION}"),
+        ];
+        if let Ok(tok) = std::env::var("GITHUB_TOKEN") {
+            let trimmed = tok.trim();
+            if !trimmed.is_empty() {
+                curl_args.push("-H".to_string());
+                curl_args.push(format!("Authorization: Bearer {trimmed}"));
+            }
+        }
+        curl_args.push("-o".to_string());
+        curl_args.push(new_path_str);
+        curl_args.push(download_url.to_string());
+
+        let arg_refs: Vec<&str> = curl_args.iter().map(|s| s.as_str()).collect();
+        match Self::run_cmd("curl", &arg_refs, 70) {
+            Ok((0, _, _)) => {}
+            Ok((_, _, err)) => {
+                let _ = fs::remove_file(&new_path);
+                return Ok(UpdateApplyResponse {
+                    ok: false,
+                    output: format!("Gagal mengunduh binary '{asset_name}': {}", err.trim()),
+                    restarting: false,
+                });
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&new_path);
+                return Ok(UpdateApplyResponse {
+                    ok: false,
+                    output: format!("Gagal menjalankan curl untuk unduhan update: {e}"),
+                    restarting: false,
+                });
+            }
+        }
+
+        // Validate ELF magic header & architecture before swapping binary
+        let header_bytes = match fs::read(&new_path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                let _ = fs::remove_file(&new_path);
+                return Ok(UpdateApplyResponse {
+                    ok: false,
+                    output: format!("Gagal membaca binary hasil unduhan: {e}"),
+                    restarting: false,
+                });
+            }
+        };
+        if header_bytes.len() < 65_536 || &header_bytes[0..4] != b"\x7fELF" {
+            let _ = fs::remove_file(&new_path);
+            return Ok(UpdateApplyResponse {
+                ok: false,
+                output: "Verifikasi gagal: file yang diunduh bukan binary ELF Linux yang valid."
+                    .to_string(),
+                restarting: false,
+            });
+        }
+        if header_bytes.len() >= 20 {
+            let e_machine = u16::from_le_bytes([header_bytes[18], header_bytes[19]]);
+            let expected_machine = match arch {
+                "aarch64" => Some(0x00B7_u16),
+                "x86_64" => Some(0x003E_u16),
+                _ => None,
+            };
+            if let Some(exp) = expected_machine {
+                if e_machine != exp {
+                    let _ = fs::remove_file(&new_path);
+                    return Ok(UpdateApplyResponse {
+                        ok: false,
+                        output: format!(
+                            "Verifikasi gagal: arsitektur ELF tidak cocok dengan host ({arch})."
+                        ),
+                        restarting: false,
+                    });
+                }
+            }
+        }
+
+        if let Err(e) = fs::set_permissions(&new_path, fs::Permissions::from_mode(0o755)) {
+            let _ = fs::remove_file(&new_path);
+            return Ok(UpdateApplyResponse {
+                ok: false,
+                output: format!("Gagal mengatur izin eksekusi binary baru: {e}"),
+                restarting: false,
+            });
+        }
+
+        if let Err(e) = fs::copy(&current_exe, &bak_path) {
+            let _ = fs::remove_file(&new_path);
+            return Ok(UpdateApplyResponse {
+                ok: false,
+                output: format!("Gagal membuat backup binary lama (.bak): {e}"),
+                restarting: false,
+            });
+        }
+
+        if let Err(e) = fs::rename(&new_path, &current_exe) {
+            let _ = fs::remove_file(&new_path);
+            return Ok(UpdateApplyResponse {
+                ok: false,
+                output: format!("Gagal mengganti binary secara atomik: {e}"),
+                restarting: false,
+            });
+        }
+
+        // Schedule systemd restart slightly asynchronously so HTTP response completes cleanly
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(1200));
+            let _ = Command::new("sudo")
+                .args(["-n", "systemctl", "restart", "poco-panel"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        });
+
+        Ok(UpdateApplyResponse {
+            ok: true,
+            output: format!(
+                "Update ke {tag} ({asset_name}) berhasil dipasang (backup disimpan di {}). Menjadwalkan restart layanan poco-panel...",
+                bak_path.display()
+            ),
+            restarting: true,
+        })
+    }
+}
+
+impl LiveSystemDriver {
+    fn fetch_latest_github_release(repo: &str) -> Option<serde_json::Value> {
+        let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+        let mut args: Vec<String> = vec![
+            "-fsSL".to_string(),
+            "--max-time".to_string(),
+            "10".to_string(),
+            "-H".to_string(),
+            "Accept: application/vnd.github+json".to_string(),
+            "-H".to_string(),
+            format!("User-Agent: poco-panel/{APP_VERSION}"),
+        ];
+        if let Ok(tok) = std::env::var("GITHUB_TOKEN") {
+            let trimmed = tok.trim();
+            if !trimmed.is_empty() {
+                args.push("-H".to_string());
+                args.push(format!("Authorization: Bearer {trimmed}"));
+            }
+        }
+        args.push(url);
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let (code, stdout, _) = Self::run_cmd("curl", &arg_refs, 12).ok()?;
+        if code != 0 {
+            return None;
+        }
+        serde_json::from_str::<serde_json::Value>(&stdout).ok()
     }
 }
 

@@ -1,9 +1,12 @@
 pub mod drivers;
+pub mod metrics;
 pub mod models;
+pub mod pty;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
@@ -16,12 +19,13 @@ use crate::drivers::{
     build_driver, detect_mode, load_links, load_power_config, save_links, save_power_config,
     DriverError, SystemDriver,
 };
+use crate::metrics::MetricsStore;
 use crate::models::{
     is_allowed_action, is_allowed_log_source, is_allowed_service_action, is_allowed_systemd_unit,
-    validate_docker_name, ActionRequest, AuthActionResponse, AuthStatusResponse, HealthResponse,
-    LinksRequest, LinksSaveResponse, LoginRequest, LogsQuery, PowerConfigRequest,
-    PowerConfigSaveResponse, PowerUpdateResponse, ProfileRequest, ToggleRequest, APP_VERSION,
-    AUTH_COOKIE_NAME,
+    validate_docker_name, ActionRequest, AuthActionResponse, AuthStatusResponse, CaddyfileRequest,
+    HealthResponse, LinksRequest, LinksSaveResponse, LoginRequest, LogsQuery, MetricsQuery,
+    PowerConfigRequest, PowerConfigSaveResponse, PowerUpdateResponse, ProfileRequest,
+    ToggleRequest, APP_VERSION, AUTH_COOKIE_NAME,
 };
 
 // Embedded PWA frontend assets (single-binary deployment on POCO F4!)
@@ -34,11 +38,17 @@ const EMBED_ICON_SVG: &[u8] = include_bytes!("../static/icon.svg");
 #[derive(Clone)]
 pub struct AppState {
     pub driver: Arc<dyn SystemDriver>,
+    pub metrics: Arc<MetricsStore>,
 }
 
 impl AppState {
     pub fn new(driver: Arc<dyn SystemDriver>) -> Self {
-        Self { driver }
+        let metrics = Arc::new(MetricsStore::new_for_mode(driver.mode()));
+        Self { driver, metrics }
+    }
+
+    pub fn start_background_tasks(&self) {
+        self.metrics.spawn_collector(Arc::clone(&self.driver));
     }
 }
 
@@ -120,6 +130,31 @@ async fn security_headers_middleware(req: Request, next: Next) -> Response {
 
 async fn require_auth_middleware(req: Request, next: Next) -> Response {
     if !is_authenticated(req.headers()) {
+        return json_error(StatusCode::UNAUTHORIZED, "Autentikasi diperlukan.");
+    }
+    next.run(req).await
+}
+
+fn is_ws_authenticated(req: &Request) -> bool {
+    if is_authenticated(req.headers()) {
+        return true;
+    }
+    let expected = configured_password();
+    if expected.is_empty() {
+        return true;
+    }
+    if let Some(query) = req.uri().query() {
+        for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+            if k == "token" && !v.is_empty() && ct_eq_str(&v, &expected) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+async fn require_ws_auth_middleware(req: Request, next: Next) -> Response {
+    if !is_ws_authenticated(&req) {
         return json_error(StatusCode::UNAUTHORIZED, "Autentikasi diperlukan.");
     }
     next.run(req).await
@@ -404,10 +439,97 @@ async fn api_post_links(Json(payload): Json<LinksRequest>) -> Response {
             hermes_webui: updated.hermes_webui,
             nine_router: updated.nine_router,
             uptime_kuma: updated.uptime_kuma,
+            n8n: updated.n8n,
+            adguard: updated.adguard,
+            vaultwarden: updated.vaultwarden,
+            stirling_pdf: updated.stirling_pdf,
         })
         .into_response(),
         Err(e) => driver_error_to_response(e),
     }
+}
+
+async fn api_metrics_history(
+    State(state): State<AppState>,
+    Query(q): Query<MetricsQuery>,
+) -> Response {
+    Json(state.metrics.query(q.range.as_deref())).into_response()
+}
+
+async fn api_hosting_status(State(state): State<AppState>) -> Response {
+    let driver = state.driver.clone();
+    match tokio::task::spawn_blocking(move || driver.get_hosting_status()).await {
+        Ok(data) => Json(data).into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_hosting_save_caddyfile(
+    State(state): State<AppState>,
+    Json(payload): Json<CaddyfileRequest>,
+) -> Response {
+    let driver = state.driver.clone();
+    match tokio::task::spawn_blocking(move || driver.save_caddyfile(&payload.content)).await {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => driver_error_to_response(e),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_hosting_reload(State(state): State<AppState>) -> Response {
+    let driver = state.driver.clone();
+    match tokio::task::spawn_blocking(move || driver.reload_caddy()).await {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => driver_error_to_response(e),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_hosting_toggle(
+    State(state): State<AppState>,
+    Json(payload): Json<ToggleRequest>,
+) -> Response {
+    let driver = state.driver.clone();
+    match tokio::task::spawn_blocking(move || driver.toggle_hosting(payload.enabled)).await {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => driver_error_to_response(e),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_update_check(State(state): State<AppState>) -> Response {
+    let driver = state.driver.clone();
+    match tokio::task::spawn_blocking(move || driver.check_update()).await {
+        Ok(data) => Json(data).into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_update_apply(
+    State(state): State<AppState>,
+    body: Option<Json<ActionRequest>>,
+) -> Response {
+    let confirmed = body.map(|Json(p)| p.confirm).unwrap_or(false);
+    if !confirmed {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Konfirmasi eksplisit diperlukan untuk update binary (kirim {\"confirm\": true}).",
+        );
+    }
+    let driver = state.driver.clone();
+    match tokio::task::spawn_blocking(move || driver.apply_update()).await {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => driver_error_to_response(e),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_terminal_ws(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+) -> Response {
+    let driver = state.driver.clone();
+    ws.on_upgrade(move |socket| pty::handle_terminal_socket(socket, driver))
 }
 
 // ---------------------------------------------------------------------------
@@ -497,6 +619,7 @@ async fn serve_static_asset(Path(asset_path): Path<String>) -> Response {
 pub fn build_router(state: AppState) -> Router {
     let protected_api = Router::new()
         .route("/api/overview", get(api_overview))
+        .route("/api/metrics/history", get(api_metrics_history))
         .route("/api/power/bypass", post(api_power_bypass))
         .route("/api/power/fast-charge", post(api_power_fast_charge))
         .route("/api/power/profile", post(api_power_profile))
@@ -517,7 +640,17 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/backups", get(api_backups))
         .route("/api/actions/{action}", post(api_run_action))
         .route("/api/links", get(api_get_links).post(api_post_links))
+        .route("/api/hosting/status", get(api_hosting_status))
+        .route("/api/hosting/caddyfile", post(api_hosting_save_caddyfile))
+        .route("/api/hosting/reload", post(api_hosting_reload))
+        .route("/api/hosting/toggle", post(api_hosting_toggle))
+        .route("/api/update/check", get(api_update_check))
+        .route("/api/update/apply", post(api_update_apply))
         .route_layer(middleware::from_fn(require_auth_middleware));
+
+    let terminal_ws = Router::new()
+        .route("/api/terminal/ws", get(api_terminal_ws))
+        .route_layer(middleware::from_fn(require_ws_auth_middleware));
 
     Router::new()
         .route("/api/health", get(api_health))
@@ -525,6 +658,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/auth/login", post(api_auth_login))
         .route("/api/auth/logout", post(api_auth_logout))
         .merge(protected_api)
+        .merge(terminal_ws)
         .route("/", get(serve_index))
         .route("/{*asset_path}", get(serve_static_asset))
         .layer(middleware::from_fn(security_headers_middleware))
