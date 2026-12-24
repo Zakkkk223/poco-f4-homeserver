@@ -128,30 +128,32 @@ sudo tailscale serve --bg --https=8043 http://127.0.0.1:8082
 ```
 Buka `https://poco-server.<tailnet-anda>.ts.net:8043` dari browser HP/PC saat butuh mengolah dokumen PDF.
 
-### B. Tips Hemat RAM
-Stirling PDF memakai runtime Java sehingga saat idle memakan ~180–280 MB RAM (dibatasi limit Docker `384M`). Jika jarang digunakan harian, Anda bisa mematikannya sewaktu-waktu langsung dari tab **Layanan** di **POCO Panel** (atau via CLI `docker stop stirling-pdf`) dan menyalakannya lagi hanya saat diperlukan.
+### B. Varian `ultra-lite` & Batas Memori *Userspace*
+[ubuntu/docker-compose.yml](../ubuntu/docker-compose.yml) menggunakan image **`docker.stirlingpdf.com/stirlingtools/stirling-pdf:latest-ultra-lite`** (~1,06 GB, tanpa LibreOffice/OCR berat) dengan pembatasan heap JVM di level *userspace* (`JAVA_TOOL_OPTIONS=-Xmx384m`), sehingga jauh lebih ringan dan stabil (~370 MiB aktif) dibandingkan image penuh. Jika jarang digunakan harian, Anda tetap bisa mematikannya sewaktu-waktu dari tab **Layanan** di **POCO Panel** (atau via CLI `docker stop stirling-pdf`) dan menyalakannya lagi hanya saat diperlukan.
+
+> [!CAUTION]
+> **Aturan Wajib Kernel `4.19.325-Ki-kernel-v1.6`:** Jangan pernah menetapkan `deploy.resources.limits.memory` (atau `--memory`) pada container Docker di POCO F4 dengan kernel ini. Batas cgroup memory reclaim dapat memicu bug kernel `shrink_node_memcg` (*NULL pointer dereference* → *kernel panic reboot loop*). Pastikan seluruh container berjalan dengan `Memory=0` di cgroup dan gunakan limit *userspace* (`NODE_OPTIONS=--max-old-space-size=512`, `JAVA_TOOL_OPTIONS=-Xmx384m`).
 
 ---
 
-## 4. Tabel Estimasi Total Penggunaan RAM di POCO F4 (8 GB RAM + 3 GiB ZRAM ZSTD)
+## 4. Tabel Penggunaan RAM Terverifikasi di POCO F4 (8 GB RAM + 3 GiB ZRAM ZSTD)
 
-Dengan kombinasi **8 GB LPDDR5** + **3 GiB ZRAM ZSTD (`Ki-Kernel`)**, kapasitas memori efektif POCO F4 sangat lega bahkan bila seluruh layanan dinyalakan bersamaan:
+Dengan kombinasi **8 GB LPDDR5** + **3 GiB ZRAM ZSTD (`Ki-Kernel`)**, seluruh 8 container Docker + 2 layanan `systemd` berjalan stabil bersamaan dan masih menyisakan **~3,7 GiB RAM bebas**:
 
-| Komponen / Layanan | Profile Docker | Estimasi RAM Idle | Batas Limit (`deploy`) | Catatan |
-| :--- | :--- | ---: | ---: | :--- |
-| **Android LineageOS 23.2 Vanilla** | Host Android | ~1.300 MB | — | Tanpa GApps, layar mati, Anti-Doze aktif |
-| **Ubuntu 24.04 (`Droidspaces`) + `systemd` + `dockerd` + `tailscaled`** | Host Linux | ~320 MB | — | Runtime dasar container & VPN |
-| **POCO Panel v2** (`Rust / Axum`) | `systemd` | ~10 MB | — | Single binary, termasuk Web Terminal & 24h metrics |
-| **Hermes Agent (`gateway`) + `Hermes WebUI`** | `systemd` | ~220 MB | — | AI Agent workspace & Telegram gateway |
-| **`9Router`** | Default | ~350 MB | `1024M` | AI Gateway + Auto-Fallback + Token Saver |
-| **`Uptime Kuma`** | Default | ~110 MB | `256M` | Monitoring layanan 24/7 |
-| **`Caddy` + `cloudflared`** | `hosting` | ~65 MB | `128M` + `128M` | Reverse proxy + Cloudflare Tunnel (`public-edge`) |
-| **`n8n`** | `automation` | ~210 MB | `384M` | Workflow automation (`ai-net` -> `9Router`) |
-| **`AdGuard Home`** | `homelab` | ~55 MB | `128M` | DNS Ad-Blocker jaringan rumah |
-| **`Vaultwarden`** | `homelab` | ~35 MB | `96M` | Password Manager Rust native |
-| **`Stirling PDF`** | `homelab` | ~220 MB | `384M` | Alat olah PDF lokal (opsional nyalakan saat perlu) |
-| **TOTAL (Core + Hosting)** | Default + `hosting` | **~2.375 MB (~2,4 GB)** | — | **Sisa > 5,4 GB RAM bebas!** |
-| **TOTAL FULL STACK (Semua Aktif)** | Semua Profile | **~2.895 MB (~2,9 GB)** | — | **Masih tersisa ~5 GB RAM fisik + 3 GiB ZRAM!** |
+| Komponen / Layanan | Profile Docker | RAM Terukur Stabil | Batas *Userspace* (Cgroup `Memory=0`) | Catatan |
+| :--- | :--- | ---: | :--- | :--- |
+| **Android LineageOS 23.2 Vanilla** | Host Android | ~1.300 MiB | — | Tanpa GApps, layar mati, Anti-Doze aktif |
+| **Ubuntu 24.04 (`Droidspaces`) + `systemd` + `dockerd` + `tailscaled`** | Host Linux | ~320 MiB | — | Runtime dasar container & VPN |
+| **POCO Panel** (`Rust / Axum`) | `systemd` | ~10 MiB | — | Single binary, termasuk Web Terminal, Berkas, & 24h metrics |
+| **Hermes Agent (`gateway`) + `Hermes WebUI`** | `systemd` | ~200 MiB | — | AI Agent workspace & Telegram gateway |
+| **`9Router`** | Default | ~61 MiB | — | AI Gateway + Auto-Fallback + Token Saver |
+| **`Uptime Kuma`** | Default | ~95 MiB | — | Monitoring layanan 24/7 |
+| **`Caddy` + `cloudflared`** | `hosting` | ~27 MiB | — | Reverse proxy (~10 MiB) + Cloudflare Tunnel (~17 MiB) |
+| **`n8n`** | `automation` | ~364 MiB | `NODE_OPTIONS=--max-old-space-size=512` | Workflow automation (`ai-net` -> `9Router`) |
+| **`AdGuard Home`** | `homelab` | ~39 MiB | — | DNS Ad-Blocker jaringan rumah (port `53` + `:3080`) |
+| **`Vaultwarden`** | `homelab` | ~62 MiB | — | Password Manager Rust (`IP_HEADER=CF-Connecting-IP`) |
+| **`Stirling PDF` (`ultra-lite`)** | `homelab` | ~374 MiB | `JAVA_TOOL_OPTIONS=-Xmx384m` | Alat olah PDF lokal ringan |
+| **TOTAL FULL STACK (Semua 8 Container + 2 Systemd Aktif)** | Semua Profile | **~3,7 GiB terpakai** | — | **Sisa ~3,7 GiB RAM fisik bebas + 3 GiB ZRAM!** |
 
 > [!TIP]
-> Pantau tren penggunaan RAM, CPU, dan suhu baterai secara real-time maupun historis **24 Jam** langsung dari tab **Ringkasan** di **POCO Panel** (`https://poco-server.<tailnet-anda>.ts.net:7443`).
+> Pantau tren penggunaan RAM, CPU, dan suhu baterai secara real-time maupun historis **24 Jam** langsung dari tab **Ringkasan** di **POCO Panel**.

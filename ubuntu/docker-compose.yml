@@ -1,3 +1,12 @@
+# ==============================================================================
+# CATATAN KERNEL 4.19 (POCO F4 / Ki-Kernel):
+# JANGAN menetapkan `deploy.resources.limits.memory` atau `--memory` pada
+# container Docker di kernel 4.19.325-Ki-kernel-v1.6 karena dapat memicu bug
+# `shrink_node_memcg` (NULL pointer dereference -> kernel panic reboot loop)
+# saat container menyentuh batas cgroup memorinya.
+# Gunakan pembatasan memori level aplikasi/userspace (NODE_OPTIONS, JAVA_TOOL_OPTIONS).
+# ==============================================================================
+
 services:
   9router:
     image: decolua/9router:latest
@@ -15,10 +24,6 @@ services:
       - INITIAL_PASSWORD=${NINEROUTER_INITIAL_PASSWORD:-GantiDenganPasswordKuatAnda123!}
     networks:
       - ai-net
-    deploy:
-      resources:
-        limits:
-          memory: 1024M
 
   uptime-kuma:
     image: louislam/uptime-kuma:1
@@ -30,10 +35,6 @@ services:
       - ./uptime-kuma-data:/app/data
     networks:
       - ai-net
-    deploy:
-      resources:
-        limits:
-          memory: 256M
 
   # ============================================================================
   # Hosting Publik Opsional (Profile: "hosting")
@@ -57,10 +58,6 @@ services:
       - "host.docker.internal:host-gateway"
     networks:
       - public-edge
-    deploy:
-      resources:
-        limits:
-          memory: 128M
 
   cloudflared:
     image: cloudflare/cloudflared:latest
@@ -74,15 +71,12 @@ services:
       - caddy
     networks:
       - public-edge
-    deploy:
-      resources:
-        limits:
-          memory: 128M
 
   # ============================================================================
   # AI Automation Ecosystem Opsional (Profile: "automation")
   # Jalankan dengan: docker compose --profile automation up -d
   # Terhubung ke network 'ai-net' agar n8n dapat memanggil http://9router:20128/v1
+  # Pastikan kepemilikan folder: mkdir -p n8n-data && sudo chown -R 1000:1000 n8n-data
   # ============================================================================
   n8n:
     image: n8nio/n8n:latest
@@ -90,7 +84,7 @@ services:
     profiles: ["automation"]
     restart: unless-stopped
     ports:
-      # Akses aman lewat Tailscale Serve HTTPS (:5443 -> 127.0.0.1:5678)
+      # Akses aman lewat Tailscale Serve HTTPS (:5443) atau Cloudflare Access
       - "127.0.0.1:5678:5678"
     environment:
       - TZ=Asia/Jakarta
@@ -101,14 +95,11 @@ services:
       - N8N_PROXY_HOPS=1
       - N8N_SECURE_COOKIE=false
       - N8N_DIAGNOSTICS_ENABLED=false
+      - NODE_OPTIONS=--max-old-space-size=512
     volumes:
       - ./n8n-data:/home/node/.n8n
     networks:
       - ai-net
-    deploy:
-      resources:
-        limits:
-          memory: 384M
 
   # ============================================================================
   # Layanan Homelab Harian Opsional (Profile: "homelab")
@@ -124,16 +115,12 @@ services:
       # DNS server untuk seluruh jaringan Wi-Fi rumah (pastikan port 53 host bebas)
       - "53:53/tcp"
       - "53:53/udp"
-      # Wizard setup awal (akses via SSH tunnel), lalu dashboard di port 3080 (Tailscale :3443)
+      # Wizard setup awal (:3000), lalu dashboard utama di port 3080 (Tailscale :3443 / Cloudflare Access)
       - "127.0.0.1:3000:3000"
       - "127.0.0.1:3080:80"
     volumes:
       - ./adguard/work:/opt/adguardhome/work
       - ./adguard/conf:/opt/adguardhome/conf
-    deploy:
-      resources:
-        limits:
-          memory: 128M
 
   vaultwarden:
     image: vaultwarden/server:latest
@@ -141,37 +128,32 @@ services:
     profiles: ["homelab"]
     restart: unless-stopped
     ports:
-      # Wajib diakses lewat HTTPS Tailscale Serve (:8243 -> 127.0.0.1:8222)
+      # Wajib diakses lewat HTTPS (Tailscale Serve :8243 atau Cloudflare Tunnel)
       - "127.0.0.1:8222:80"
     environment:
       - SIGNUPS_ALLOWED=${VAULTWARDEN_SIGNUPS_ALLOWED:-true}
       - DOMAIN=${VAULTWARDEN_DOMAIN:-https://poco-server.tailnet.ts.net:8243}
+      - IP_HEADER=CF-Connecting-IP
       - TZ=Asia/Jakarta
     volumes:
       - ./vaultwarden-data:/data
-    deploy:
-      resources:
-        limits:
-          memory: 96M
 
   stirling-pdf:
-    image: docker.stirlingpdf.com/stirlingtools/stirling-pdf:latest
+    # Pakai varian ultra-lite (tanpa LibreOffice/OCR berat) + batas heap JVM userspace
+    image: docker.stirlingpdf.com/stirlingtools/stirling-pdf:latest-ultra-lite
     container_name: stirling-pdf
     profiles: ["homelab"]
     restart: unless-stopped
     ports:
-      # Akses lewat Tailscale Serve HTTPS (:8043 -> 127.0.0.1:8082)
+      # Akses lewat Tailscale Serve HTTPS (:8043) atau Cloudflare Access
       - "127.0.0.1:8082:8080"
     environment:
       - DOCKER_ENABLE_SECURITY=false
+      - JAVA_TOOL_OPTIONS=-Xmx384m
       - TZ=Asia/Jakarta
     volumes:
       - ./stirling-pdf-data/configs:/configs
       - ./stirling-pdf-data/extraConfigs:/customFiles
-    deploy:
-      resources:
-        limits:
-          memory: 384M
 
 networks:
   ai-net:

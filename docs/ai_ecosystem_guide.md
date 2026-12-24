@@ -27,7 +27,10 @@ cp -n .env.example .env && chmod 600 .env
 openssl rand -hex 24
 nano .env
 
-# Jalankan core stack + n8n
+# Pastikan folder data n8n dimiliki oleh user 'node' (UID/GID 1000:1000) agar tidak gagal tulis
+mkdir -p n8n-data && sudo chown -R 1000:1000 n8n-data
+
+# Jalankan core stack + n8n (memakai NODE_OPTIONS=--max-old-space-size=512, tanpa limit cgroup)
 docker compose --profile automation up -d
 docker ps --filter name=n8n
 ```

@@ -248,10 +248,6 @@ services:
       - PORT=20128
       - HOSTNAME=0.0.0.0
       - INITIAL_PASSWORD=GantiDenganPasswordKuatAnda123!
-    deploy:
-      resources:
-        limits:
-          memory: 1024M
 
   uptime-kuma:
     image: louislam/uptime-kuma:1
@@ -261,15 +257,14 @@ services:
       - "127.0.0.1:3001:3001"
     volumes:
       - ./uptime-kuma-data:/app/data
-    deploy:
-      resources:
-        limits:
-          memory: 256M
 EOF
 
 docker compose up -d
 docker ps
 ```
+
+> [!CAUTION]
+> **Aturan Wajib Kernel `4.19.325-Ki-kernel-v1.6`:** Jangan pernah menetapkan `deploy.resources.limits.memory` (atau `--memory`) pada container Docker di kernel ini. Ketika container menyentuh batas cgroup memorinya, kernel 4.19 dapat mengalami *NULL pointer dereference* di `shrink_node_memcg` dan memicu *kernel panic reboot loop*. Gunakan pembatasan memori di level aplikasi/*userspace* (`NODE_OPTIONS`, `JAVA_TOOL_OPTIONS`) saja.
 
 *(Jika Anda meng-clone repositori `poco-f4-homeserver`, cukup salin langsung folder `ubuntu/` ke `~/stacks/homeserver/`, buat file `.env` dari `.env.example`, lalu jalankan `docker compose up -d`).*
 
