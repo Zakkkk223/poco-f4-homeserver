@@ -97,7 +97,7 @@ async fn test_health_and_overview_schema() {
     let h = parse_json(&body);
     assert_eq!(h["status"], "ok");
     assert_eq!(h["mode"], "demo");
-    assert_eq!(h["version"], "1.0.0");
+    assert_eq!(h["version"], poco_panel::models::APP_VERSION);
 
     let (st, _, body) = send_req(&app, Method::GET, "/api/overview", None, &[]).await;
     assert_eq!(st, StatusCode::OK);
@@ -639,7 +639,7 @@ async fn test_update_check_and_apply_confirmation() {
     let (st, _, body) = send_req(&app, Method::GET, "/api/update/check", None, &[]).await;
     assert_eq!(st, StatusCode::OK);
     let chk = parse_json(&body);
-    assert_eq!(chk["current_version"], "1.0.0");
+    assert_eq!(chk["current_version"], poco_panel::models::APP_VERSION);
     assert!(chk["latest_version"].as_str().is_some());
     assert!(chk["update_available"].is_boolean());
     assert!(!chk["repo"].as_str().unwrap().is_empty());

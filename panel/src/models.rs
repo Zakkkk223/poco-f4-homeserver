@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-pub const APP_VERSION: &str = "1.0.0";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const AUTH_COOKIE_NAME: &str = "poco_panel_token";
 
 pub struct SystemdUnitMeta {
