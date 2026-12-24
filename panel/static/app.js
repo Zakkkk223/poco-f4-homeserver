@@ -85,12 +85,16 @@
     'maintenance',
   ]);
 
+  const THEME_STORAGE_KEY = 'poco_panel_theme';
+
   const state = {
     activeView: 'overview',
+    theme: 'dark',
     authenticated: true,
     authRequired: false,
     overview: null,
     historyRange: '24h',
+    historyData: null,
     historyLastFetch: 0,
     powerConfigLoaded: false,
     servicesLoaded: false,
@@ -227,10 +231,93 @@
     const el = $(id);
     if (!el) return;
     const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
-    el.style.transform = `scaleX(${(clamped / 100).toFixed(4)})`;
     el.classList.remove('progress-fill--emerald', 'progress-fill--amber', 'progress-fill--red');
     const cls = forceClass !== null ? forceClass : progressColorClass(clamped);
     if (cls) el.classList.add(cls);
+
+    if (el.classList.contains('seg-bar')) {
+      const count = Math.max(1, parseInt(el.dataset.segments || '10', 10) || 10);
+      if (el.childElementCount !== count) {
+        const frag = document.createDocumentFragment();
+        for (let i = 0; i < count; i += 1) {
+          const blk = document.createElement('span');
+          blk.className = 'seg-block';
+          frag.appendChild(blk);
+        }
+        el.innerHTML = '';
+        el.appendChild(frag);
+      }
+      const filled = clamped <= 0 ? 0 : Math.max(1, Math.min(count, Math.round((clamped / 100) * count)));
+      for (let i = 0; i < el.children.length; i += 1) {
+        el.children[i].classList.toggle('is-filled', i < filled);
+      }
+      return;
+    }
+
+    el.style.transform = `scaleX(${(clamped / 100).toFixed(4)})`;
+  }
+
+  /* ------------------------------------------------------------------------
+     Theme Manager (Dark Phosphor Charcoal <-> Light Drafting Paper)
+     ------------------------------------------------------------------------ */
+  function readCssVar(name, fallback) {
+    try {
+      const val = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      return val || fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function applyTheme(theme, persist = false) {
+    const next = theme === 'light' ? 'light' : 'dark';
+    state.theme = next;
+    document.documentElement.setAttribute('data-theme', next);
+
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', next === 'light' ? '#F2F1EB' : '#0B0C0B');
+    }
+
+    const btn = $('btn-theme-toggle');
+    const sun = $('icon-theme-sun');
+    const moon = $('icon-theme-moon');
+    const label = $('theme-toggle-label');
+    const isLight = next === 'light';
+
+    if (btn) {
+      btn.setAttribute('aria-pressed', isLight ? 'true' : 'false');
+      btn.setAttribute('aria-label', isLight ? 'Beralih ke mode gelap' : 'Beralih ke mode terang');
+    }
+    if (sun) sun.hidden = isLight;
+    if (moon) moon.hidden = !isLight;
+    if (label) label.textContent = isLight ? 'Gelap' : 'Terang';
+
+    if (persist) {
+      try {
+        window.localStorage.setItem(THEME_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage errors in private contexts
+      }
+    }
+
+    if (state.historyData) {
+      renderHistoryCharts(state.historyData);
+    }
+  }
+
+  function initTheme() {
+    let saved = null;
+    try {
+      saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    } catch {
+      saved = null;
+    }
+    applyTheme(saved === 'light' ? 'light' : 'dark', false);
+  }
+
+  function toggleTheme() {
+    applyTheme(state.theme === 'light' ? 'dark' : 'light', true);
   }
 
   function extractErrorMessage(payload, fallback) {
@@ -731,6 +818,16 @@
     const statusInfo = resolveBatteryStatus(battery);
     const tClass = tempColorClass(temp);
 
+    // Always-on top rail telemetry sync
+    setText('rail-bat', `${cap}%`);
+    const railBypass = $('rail-bypass');
+    if (railBypass) railBypass.hidden = !battery.bypass_charging;
+    const railTemp = $('rail-temp');
+    if (railTemp) {
+      railTemp.textContent = `${temp.toFixed(1)}°C`;
+      railTemp.className = tClass;
+    }
+
     // Overview compact summary
     setText('summary-bat-cap', `${cap}%`);
     const sumBadge = $('summary-bat-badge');
@@ -855,6 +952,7 @@
 
     // CPU
     const cpuPct = Number(data.cpu_percent ?? 0);
+    setText('rail-cpu', `${cpuPct.toFixed(1)}%`);
     setText('metric-cpu-pct', `${cpuPct.toFixed(1)}%`);
     setProgressBar('bar-cpu', cpuPct);
     const loads = Array.isArray(data.load_avg) ? data.load_avg : [];
@@ -1021,6 +1119,10 @@
     const endLabel = formatShortTime(validPoints[validPoints.length - 1].ts);
 
     const fmtAxis = (v) => (clampPercent ? `${Math.round(v)}%` : `${v.toFixed(1)}°`);
+    const gridStroke = readCssVar('--chart-grid', 'rgba(232,236,230,0.10)');
+    const gridMidStroke = readCssVar('--chart-grid-mid', 'rgba(232,236,230,0.07)');
+    const axisFill = readCssVar('--chart-axis', '#8E988A');
+    const dotStroke = readCssVar('--chart-dot-stroke', '#121412');
 
     const svgHtml = [
       `<svg class="chart-svg" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">`,
@@ -1030,22 +1132,18 @@
       `<stop offset="100%" stop-color="${color}" stop-opacity="0.01"/>`,
       `</linearGradient>`,
       `</defs>`,
-      // Subtle warm-tinted horizontal reference lines
-      `<line x1="${padLeft}" y1="${padTop}" x2="${padLeft + plotW}" y2="${padTop}" stroke="rgba(240,239,234,0.08)" stroke-width="1"/>`,
-      `<line x1="${padLeft}" y1="${(padTop + plotH / 2).toFixed(1)}" x2="${padLeft + plotW}" y2="${(padTop + plotH / 2).toFixed(1)}" stroke="rgba(240,239,234,0.06)" stroke-dasharray="2 3" stroke-width="1"/>`,
-      `<line x1="${padLeft}" y1="${yBottom}" x2="${padLeft + plotW}" y2="${yBottom}" stroke="rgba(240,239,234,0.12)" stroke-width="1"/>`,
-      // Y-axis tick labels (Brushed Pewter #96978D, >= 5.9:1 AA contrast)
-      `<text x="${padLeft - 5}" y="${padTop + 3}" text-anchor="end" font-family="var(--font-mono)" font-size="9" fill="#96978D">${fmtAxis(yMax)}</text>`,
-      `<text x="${padLeft - 5}" y="${(padTop + plotH / 2 + 3).toFixed(1)}" text-anchor="end" font-family="var(--font-mono)" font-size="9" fill="#96978D">${fmtAxis(yMid)}</text>`,
-      `<text x="${padLeft - 5}" y="${yBottom + 3}" text-anchor="end" font-family="var(--font-mono)" font-size="9" fill="#96978D">${fmtAxis(yMin)}</text>`,
-      // X-axis time labels
-      `<text x="${padLeft}" y="${height - 4}" text-anchor="start" font-family="var(--font-mono)" font-size="9" fill="#96978D">${startLabel}</text>`,
-      `<text x="${(padLeft + plotW / 2).toFixed(1)}" y="${height - 4}" text-anchor="middle" font-family="var(--font-mono)" font-size="9" fill="#96978D">${midLabel}</text>`,
-      `<text x="${padLeft + plotW}" y="${height - 4}" text-anchor="end" font-family="var(--font-mono)" font-size="9" fill="#96978D">${endLabel}</text>`,
-      // Area & line geometry
+      `<line x1="${padLeft}" y1="${padTop}" x2="${padLeft + plotW}" y2="${padTop}" stroke="${gridStroke}" stroke-width="1"/>`,
+      `<line x1="${padLeft}" y1="${(padTop + plotH / 2).toFixed(1)}" x2="${padLeft + plotW}" y2="${(padTop + plotH / 2).toFixed(1)}" stroke="${gridMidStroke}" stroke-dasharray="2 3" stroke-width="1"/>`,
+      `<line x1="${padLeft}" y1="${yBottom}" x2="${padLeft + plotW}" y2="${yBottom}" stroke="${gridStroke}" stroke-width="1"/>`,
+      `<text x="${padLeft - 5}" y="${padTop + 3}" text-anchor="end" font-family="var(--font-mono)" font-size="10" fill="${axisFill}">${fmtAxis(yMax)}</text>`,
+      `<text x="${padLeft - 5}" y="${(padTop + plotH / 2 + 3).toFixed(1)}" text-anchor="end" font-family="var(--font-mono)" font-size="10" fill="${axisFill}">${fmtAxis(yMid)}</text>`,
+      `<text x="${padLeft - 5}" y="${yBottom + 3}" text-anchor="end" font-family="var(--font-mono)" font-size="10" fill="${axisFill}">${fmtAxis(yMin)}</text>`,
+      `<text x="${padLeft}" y="${height - 4}" text-anchor="start" font-family="var(--font-mono)" font-size="10" fill="${axisFill}">${startLabel}</text>`,
+      `<text x="${(padLeft + plotW / 2).toFixed(1)}" y="${height - 4}" text-anchor="middle" font-family="var(--font-mono)" font-size="10" fill="${axisFill}">${midLabel}</text>`,
+      `<text x="${padLeft + plotW}" y="${height - 4}" text-anchor="end" font-family="var(--font-mono)" font-size="10" fill="${axisFill}">${endLabel}</text>`,
       `<path d="${areaPath}" fill="url(#${gradId})"/>`,
-      `<path d="${linePath}" fill="none" stroke="${color}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>`,
-      `<circle cx="${lastX}" cy="${lastY}" r="3.2" fill="${color}" stroke="#191A17" stroke-width="1.6"/>`,
+      `<path d="${linePath}" fill="none" stroke="${color}" stroke-width="1.85" stroke-linecap="square" stroke-linejoin="miter"/>`,
+      `<circle cx="${lastX}" cy="${lastY}" r="3.2" fill="${color}" stroke="${dotStroke}" stroke-width="1.6"/>`,
       `</svg>`,
     ].join('');
 
@@ -1053,14 +1151,17 @@
   }
 
   function renderHistoryCharts(data) {
+    state.historyData = data;
     const points = Array.isArray(data?.points) ? data.points : [];
-    const rangeLabel = data?.range === '1h' ? '1 jam terakhir' : data?.range === '6h' ? '6 jam terakhir' : '24 jam terakhir';
+    const rangeLabel = data?.range === '1h' ? '1 jam' : data?.range === '6h' ? '6 jam' : '24 jam';
     setText(
       'history-meta-text',
-      points.length > 0
-        ? `Riwayat suhu baterai, CPU, dan RAM (${points.length} titik, ${rangeLabel}).`
-        : `Riwayat suhu baterai, beban CPU, dan penggunaan RAM (${rangeLabel}).`
+      points.length > 0 ? `${points.length} titik · ${rangeLabel}` : rangeLabel
     );
+
+    const tempColor = readCssVar('--chart-temp', '#F59E0B');
+    const cpuColor = readCssVar('--chart-cpu', '#67E8F9');
+    const ramColor = readCssVar('--chart-ram', '#4ADE80');
 
     renderSingleChart({
       containerId: 'chart-temp-svg',
@@ -1071,7 +1172,7 @@
       gradId: 'grad-temp',
       points,
       accessor: (p) => p.temp_c,
-      color: '#F08338',
+      color: tempColor,
       unit: '°C',
       clampPercent: false,
     });
@@ -1085,7 +1186,7 @@
       gradId: 'grad-cpu',
       points,
       accessor: (p) => p.cpu_percent,
-      color: '#56B4D3',
+      color: cpuColor,
       unit: '%',
       clampPercent: true,
     });
@@ -1099,7 +1200,7 @@
       gradId: 'grad-ram',
       points,
       accessor: (p) => p.ram_percent,
-      color: '#3CC878',
+      color: ramColor,
       unit: '%',
       clampPercent: true,
     });
@@ -3479,7 +3580,8 @@
      Event Binding & Initialization
      ------------------------------------------------------------------------ */
   function bindEvents() {
-    // Sidebar drawer & desktop collapse controls
+    // Theme toggle & sidebar drawer controls
+    $('btn-theme-toggle')?.addEventListener('click', toggleTheme);
     $('btn-menu-toggle')?.addEventListener('click', toggleNavigationDrawer);
     $('btn-sidebar-close')?.addEventListener('click', () => {
       if (isMobileViewport()) {
@@ -3912,6 +4014,11 @@
   }
 
   async function init() {
+    initTheme();
+    const toggleBtn = $('btn-menu-toggle');
+    if (toggleBtn) {
+      toggleBtn.setAttribute('aria-expanded', isMobileViewport() ? 'false' : 'true');
+    }
     bindEvents();
     const ok = await checkAuthStatus();
     if (ok) {
