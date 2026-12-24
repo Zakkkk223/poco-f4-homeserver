@@ -942,6 +942,29 @@ fn serve_asset_bytes(rel: &str) -> Response {
         return json_error(StatusCode::NOT_FOUND, "Not Found");
     }
 
+    let asset_headers = |rel_name: &str| {
+        [
+            (header::CONTENT_TYPE, content_type_for(rel_name)),
+            (header::CACHE_CONTROL, "no-store, must-revalidate"),
+        ]
+    };
+
+    let render_html = |raw: &[u8]| -> Vec<u8> {
+        if let Ok(text) = std::str::from_utf8(raw) {
+            text.replace(
+                "href=\"/styles.css\"",
+                &format!("href=\"/styles.css?v={APP_VERSION}\""),
+            )
+            .replace(
+                "src=\"/app.js\"",
+                &format!("src=\"/app.js?v={APP_VERSION}\""),
+            )
+            .into_bytes()
+        } else {
+            raw.to_vec()
+        }
+    };
+
     if let Ok(override_dir) = std::env::var("POCO_PANEL_STATIC_DIR") {
         let trimmed = override_dir.trim();
         if !trimmed.is_empty() {
@@ -949,12 +972,12 @@ fn serve_asset_bytes(rel: &str) -> Response {
                 if let Ok(candidate) = root.join(rel).canonicalize() {
                     if candidate.starts_with(&root) && candidate.is_file() {
                         if let Ok(bytes) = std::fs::read(&candidate) {
-                            return (
-                                StatusCode::OK,
-                                [(header::CONTENT_TYPE, content_type_for(rel))],
-                                bytes,
-                            )
-                                .into_response();
+                            let body = if rel == "index.html" {
+                                render_html(&bytes)
+                            } else {
+                                bytes
+                            };
+                            return (StatusCode::OK, asset_headers(rel), body).into_response();
                         }
                     }
                 }
@@ -973,12 +996,13 @@ fn serve_asset_bytes(rel: &str) -> Response {
     };
 
     match embedded {
-        Some(bytes) => (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, content_type_for(rel))],
-            bytes,
-        )
-            .into_response(),
+        Some(bytes) => {
+            if rel == "index.html" {
+                (StatusCode::OK, asset_headers(rel), render_html(bytes)).into_response()
+            } else {
+                (StatusCode::OK, asset_headers(rel), bytes).into_response()
+            }
+        }
         None => json_error(StatusCode::NOT_FOUND, "Not Found"),
     }
 }
