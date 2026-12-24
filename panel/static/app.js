@@ -566,6 +566,77 @@
   }
 
   /* ------------------------------------------------------------------------
+     Side Drawer & Collapsible Navigation (Mobile Drawer + Desktop Toggle)
+     ------------------------------------------------------------------------ */
+  const DESKTOP_MEDIA = window.matchMedia ? window.matchMedia('(min-width: 820px)') : null;
+
+  function isMobileViewport() {
+    return DESKTOP_MEDIA ? !DESKTOP_MEDIA.matches : window.innerWidth < 820;
+  }
+
+  function openMobileDrawer() {
+    const sidebar = $('app-sidebar');
+    const backdrop = $('sidebar-backdrop');
+    const toggleBtn = $('btn-menu-toggle');
+    if (!sidebar) return;
+
+    sidebar.classList.add('is-open');
+    document.body.classList.add('is-drawer-open');
+    if (backdrop) {
+      backdrop.hidden = false;
+      requestAnimationFrame(() => backdrop.classList.add('is-open'));
+    }
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'true');
+
+    const activeItem = sidebar.querySelector('.nav-item.is-active') || $('btn-sidebar-close');
+    if (activeItem) {
+      requestAnimationFrame(() => activeItem.focus());
+    }
+  }
+
+  function closeMobileDrawer(restoreFocus = false) {
+    const sidebar = $('app-sidebar');
+    const backdrop = $('sidebar-backdrop');
+    const toggleBtn = $('btn-menu-toggle');
+    if (!sidebar) return;
+
+    const wasOpen = sidebar.classList.contains('is-open');
+    sidebar.classList.remove('is-open');
+    document.body.classList.remove('is-drawer-open');
+    if (backdrop) {
+      backdrop.classList.remove('is-open');
+      backdrop.hidden = true;
+    }
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && wasOpen && toggleBtn) {
+      toggleBtn.focus();
+    }
+  }
+
+  function setDesktopSidebarCollapsed(collapsed) {
+    const shell = document.querySelector('.app-shell');
+    const toggleBtn = $('btn-menu-toggle');
+    if (!shell) return;
+    shell.classList.toggle('is-sidebar-collapsed', collapsed);
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  }
+
+  function toggleNavigationDrawer() {
+    if (isMobileViewport()) {
+      const sidebar = $('app-sidebar');
+      if (sidebar?.classList.contains('is-open')) {
+        closeMobileDrawer(true);
+      } else {
+        openMobileDrawer();
+      }
+    } else {
+      const shell = document.querySelector('.app-shell');
+      const currentlyCollapsed = Boolean(shell?.classList.contains('is-sidebar-collapsed'));
+      setDesktopSidebarCollapsed(!currentlyCollapsed);
+    }
+  }
+
+  /* ------------------------------------------------------------------------
      Navigation & View Switching
      ------------------------------------------------------------------------ */
   function switchView(viewName, updateHash = true) {
@@ -577,17 +648,17 @@
       sec.classList.toggle('is-active', sec.id === `view-${viewName}`);
     });
 
-    // Sync desktop sidebar & mobile bottom tabs
+    // Sync sidebar navigation tabs
     document.querySelectorAll('[data-view]').forEach((btn) => {
       const isActive = btn.dataset.view === viewName;
       btn.classList.toggle('is-active', isActive);
       btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
       btn.tabIndex = isActive ? 0 : -1;
-      if (isActive && btn.classList.contains('mobile-tab') && typeof btn.scrollIntoView === 'function') {
-        const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        btn.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', inline: 'nearest', block: 'nearest' });
-      }
     });
+
+    if (isMobileViewport()) {
+      closeMobileDrawer(false);
+    }
 
     if (updateHash && window.location.hash !== `#${viewName}`) {
       window.history.replaceState(null, '', `#${viewName}`);
@@ -3408,7 +3479,26 @@
      Event Binding & Initialization
      ------------------------------------------------------------------------ */
   function bindEvents() {
-    // Tab navigation (both desktop sidebar & mobile bottom bar)
+    // Sidebar drawer & desktop collapse controls
+    $('btn-menu-toggle')?.addEventListener('click', toggleNavigationDrawer);
+    $('btn-sidebar-close')?.addEventListener('click', () => {
+      if (isMobileViewport()) {
+        closeMobileDrawer(true);
+      } else {
+        setDesktopSidebarCollapsed(true);
+        $('btn-menu-toggle')?.focus();
+      }
+    });
+    $('sidebar-backdrop')?.addEventListener('click', () => closeMobileDrawer(true));
+    if (DESKTOP_MEDIA && typeof DESKTOP_MEDIA.addEventListener === 'function') {
+      DESKTOP_MEDIA.addEventListener('change', (ev) => {
+        if (ev.matches) {
+          closeMobileDrawer(false);
+        }
+      });
+    }
+
+    // Tab navigation (sidebar drawer / desktop rail)
     document.querySelectorAll('[data-view]').forEach((btn) => {
       btn.addEventListener('click', () => switchView(btn.dataset.view));
     });
@@ -3785,6 +3875,10 @@
         }
       }
       if (e.key === 'Escape') {
+        if (isMobileViewport() && $('app-sidebar')?.classList.contains('is-open')) {
+          closeMobileDrawer(true);
+          return;
+        }
         closeOutputModal();
         closeUpdateModal();
         closeRebootModal();

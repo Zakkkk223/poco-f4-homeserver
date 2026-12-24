@@ -15,22 +15,33 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
 
   <link rel="manifest" href="/manifest.json">
-  <link rel="icon" type="image/svg+xml" href="/icon.svg">
-  <link rel="apple-touch-icon" href="/icon.svg">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg?v=2.2.1">
+  <link rel="apple-touch-icon" href="/icon.svg?v=2.2.1">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <a href="#main-content" class="skip-link">Lompat ke konten utama</a>
 
   <div class="app-shell">
-    <!-- Desktop Left Sidebar (>= 820px) -->
-    <aside class="sidebar" aria-label="Navigasi Utama">
+    <!-- Slide-out Navigation Backdrop (Mobile Drawer) -->
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
+    <!-- Navigation Sidebar (Fixed Left Rail >= 820px | Slide-Out Drawer < 820px) -->
+    <aside id="app-sidebar" class="sidebar" aria-label="Navigasi Utama">
       <div class="sidebar-brand">
-        <img src="/icon.svg" alt="Ikon POCO Panel" class="brand-icon" width="34" height="34">
-        <div class="brand-copy">
-          <span class="brand-name" translate="no">POCO Panel</span>
-          <span class="brand-sub" id="sidebar-hostname" translate="no">munch / ubuntu</span>
+        <div class="sidebar-brand-main">
+          <img src="/icon.svg?v=2.2.1" alt="Ikon POCO Panel" class="brand-icon" width="34" height="34">
+          <div class="brand-copy">
+            <span class="brand-name" translate="no">POCO Panel</span>
+            <span class="brand-sub" id="sidebar-hostname" translate="no">munch / ubuntu</span>
+          </div>
         </div>
+        <button type="button" id="btn-sidebar-close" class="btn btn--icon btn--ghost sidebar-close-btn" aria-label="Tutup menu navigasi">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
       </div>
 
       <nav class="sidebar-nav" role="tablist" aria-label="Bagian Panel" aria-orientation="vertical">
@@ -108,20 +119,29 @@
       </div>
     </aside>
 
-    <!-- Mobile Sticky Topbar (< 820px) -->
+    <!-- Topbar Navigation Trigger (Always Visible < 820px | Collapsible Trigger >= 820px) -->
     <header class="mobile-topbar">
-      <div class="mobile-topbar-brand">
-        <img src="/icon.svg" alt="Ikon POCO Panel" class="brand-icon" width="28" height="28">
-        <div class="brand-copy">
-          <span class="brand-name" translate="no">POCO Panel</span>
-          <span class="brand-sub" id="mobile-hostname" translate="no">poco-server</span>
+      <div class="mobile-topbar-left">
+        <button type="button" id="btn-menu-toggle" class="btn btn--icon btn--ghost menu-toggle-btn" aria-label="Buka menu navigasi" aria-controls="app-sidebar" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="3" y1="6" x2="21" y2="6"></line>
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="18" x2="21" y2="18"></line>
+          </svg>
+        </button>
+        <div class="mobile-topbar-brand">
+          <img src="/icon.svg?v=2.2.1" alt="Ikon POCO Panel" class="brand-icon" width="28" height="28">
+          <div class="brand-copy">
+            <span class="brand-name" translate="no">POCO Panel</span>
+            <span class="brand-sub" id="mobile-hostname" translate="no">poco-server</span>
+          </div>
         </div>
       </div>
       <div class="mobile-topbar-right">
         <span id="demo-badge-mobile" class="demo-indicator" hidden>Mode Demo</span>
         <span id="conn-dot-mobile" class="status-dot status-dot--emerald" aria-hidden="true"></span>
         <span id="conn-sr-mobile" class="sr-only" aria-live="polite">Status koneksi: Terhubung</span>
-        <button type="button" id="btn-mobile-refresh" class="btn btn--xs btn--ghost" aria-label="Segarkan data panel">
+        <button type="button" id="btn-mobile-refresh" class="btn btn--icon btn--ghost" aria-label="Segarkan data panel">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="23 4 23 10 17 10"></polyline>
             <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
@@ -1264,70 +1284,6 @@
 
       </div>
     </main>
-
-    <!-- Mobile Horizontally Scrollable Bottom Rail (< 820px) — 7 Accessible Tabs -->
-    <nav class="mobile-bottom-nav" role="tablist" aria-label="Navigasi Mobile" aria-orientation="horizontal">
-      <button type="button" id="tab-overview" class="mobile-tab is-active" data-view="overview" role="tab" aria-selected="true" aria-controls="view-overview">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="3" y="3" width="7" height="9" rx="1"></rect>
-          <rect x="14" y="3" width="7" height="5" rx="1"></rect>
-          <rect x="14" y="12" width="7" height="9" rx="1"></rect>
-          <rect x="3" y="16" width="7" height="5" rx="1"></rect>
-        </svg>
-        <span>Ringkasan</span>
-      </button>
-
-      <button type="button" id="tab-power" class="mobile-tab" data-view="power" role="tab" aria-selected="false" aria-controls="view-power">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
-        </svg>
-        <span>Daya</span>
-      </button>
-
-      <button type="button" id="tab-services" class="mobile-tab" data-view="services" role="tab" aria-selected="false" aria-controls="view-services">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="2" y="3" width="20" height="7" rx="1.5"></rect>
-          <rect x="2" y="14" width="20" height="7" rx="1.5"></rect>
-          <line x1="6" y1="6.5" x2="6.01" y2="6.5"></line>
-          <line x1="6" y1="17.5" x2="6.01" y2="17.5"></line>
-        </svg>
-        <span>Layanan</span>
-      </button>
-
-      <button type="button" id="tab-hosting" class="mobile-tab" data-view="hosting" role="tab" aria-selected="false" aria-controls="view-hosting">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="9"></circle>
-          <line x1="3" y1="12" x2="21" y2="12"></line>
-          <path d="M12 3a14.5 14.5 0 0 1 0 18a14.5 14.5 0 0 1 0-18z"></path>
-        </svg>
-        <span>Hosting</span>
-      </button>
-
-      <button type="button" id="tab-files" class="mobile-tab" data-view="files" role="tab" aria-selected="false" aria-controls="view-files">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-        </svg>
-        <span>Berkas</span>
-      </button>
-
-      <button type="button" id="tab-terminal" class="mobile-tab" data-view="terminal" role="tab" aria-selected="false" aria-controls="view-terminal">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <polyline points="4 17 10 11 4 5"></polyline>
-          <line x1="12" y1="19" x2="20" y2="19"></line>
-        </svg>
-        <span>Terminal</span>
-      </button>
-
-      <button type="button" id="tab-maintenance" class="mobile-tab" data-view="maintenance" role="tab" aria-selected="false" aria-controls="view-maintenance">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-          <polyline points="14 2 14 8 20 8"></polyline>
-          <line x1="8" y1="13" x2="16" y2="13"></line>
-          <line x1="8" y1="17" x2="13" y2="17"></line>
-        </svg>
-        <span>Sistem</span>
-      </button>
-    </nav>
   </div>
 
   <!-- ====================================================================
