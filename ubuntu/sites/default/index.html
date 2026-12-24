@@ -3,71 +3,1568 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>POCO F4 Home Server — Hosting Aktif</title>
+  <meta name="description" content="Halaman edge default Caddy dan Cloudflare Tunnel pada POCO F4 Home Server (Ubuntu 24.04 LTS ARM64, jaringan terisolasi public-edge)." />
+  <meta name="theme-color" content="#111210" />
+  <title>POCO F4 Home Server — Node Hosting Publik</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Crect x='2' y='2' width='60' height='60' rx='14' fill='%23111210' stroke='%23E8B923' stroke-width='2.5'/%3E%3Crect x='12' y='14' width='40' height='11' rx='3' fill='%23191A17' stroke='%23E8B923' stroke-width='1.5'/%3E%3Ccircle cx='19' cy='19.5' r='2.5' fill='%233CC878'/%3E%3Crect x='26' y='18' width='19' height='3' rx='1.5' fill='%23F0EFEA' fill-opacity='0.72'/%3E%3Crect x='12' y='29' width='40' height='11' rx='3' fill='%23191A17' stroke='%2356B4D3' stroke-opacity='0.6' stroke-width='1.5'/%3E%3Ccircle cx='19' cy='34.5' r='2.5' fill='%2356B4D3'/%3E%3Crect x='26' y='33' width='15' height='3' rx='1.5' fill='%23B8B8AE' fill-opacity='0.65'/%3E%3Crect x='12' y='44' width='40' height='8' rx='2.5' fill='%23191A17' stroke='%23F0EFEA' stroke-opacity='0.2' stroke-width='1.2'/%3E%3Crect x='17' y='46.75' width='14' height='2.5' rx='1.25' fill='%23E8B923'/%3E%3Crect x='35' y='46.75' width='12' height='2.5' rx='1.25' fill='%233CC878'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" />
   <style>
-    :root { color-scheme: dark; }
+    :root {
+      color-scheme: dark;
+      --bg-base: #111210;
+      --bg-rail: #141512;
+      --bg-surface: #191A17;
+      --bg-elevated: #22241F;
+      --bg-hover: #2A2D27;
+      --bg-console: #0B0C0A;
+
+      --text-primary: #F0EFEA;
+      --text-secondary: #B8B8AE;
+      --text-muted: #96978D;
+
+      --accent-gold: #E8B923;
+      --accent-gold-hover: #F2C94C;
+      --accent-gold-soft: rgba(232, 185, 35, 0.14);
+
+      --accent-emerald: #3CC878;
+      --accent-emerald-ink: #5CE094;
+      --accent-emerald-soft: rgba(60, 200, 120, 0.14);
+
+      --accent-cyan: #56B4D3;
+      --accent-cyan-ink: #7CCCE6;
+      --accent-cyan-soft: rgba(86, 180, 211, 0.14);
+
+      --accent-copper: #F08338;
+      --accent-copper-ink: #F7A163;
+      --accent-copper-soft: rgba(240, 131, 56, 0.11);
+
+      --border-divider: rgba(240, 239, 234, 0.08);
+      --border-subtle: rgba(240, 239, 234, 0.14);
+      --border-strong: rgba(240, 239, 234, 0.26);
+
+      --radius-lg: 12px;
+      --radius-sm: 6px;
+      --radius-pill: 999px;
+
+      --font-sans: "IBM Plex Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+      --container-max: 1080px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      background-color: var(--bg-base);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 16px;
+      line-height: 1.55;
+      -webkit-text-size-adjust: 100%;
+      -webkit-tap-highlight-color: rgba(232, 185, 35, 0.16);
+      scrollbar-color: var(--bg-hover) var(--bg-base);
+    }
+
+    @media (pointer: fine) {
+      html {
+        overscroll-behavior: none;
+      }
+    }
+
     body {
       margin: 0;
       min-height: 100vh;
-      display: grid;
-      place-items: center;
-      background: #111315;
-      color: #f3f4f6;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      padding: 24px;
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      background-color: var(--bg-base);
+      color: var(--text-primary);
+      caret-color: var(--accent-gold);
+      overflow-x: clip;
     }
-    main {
-      max-width: 520px;
+
+    ::selection {
+      background-color: rgba(232, 185, 35, 0.28);
+      color: var(--text-primary);
+    }
+
+    a {
+      color: var(--accent-gold);
+      text-underline-offset: 0.2em;
+      touch-action: manipulation;
+    }
+
+    a:hover {
+      color: var(--accent-gold-hover);
+    }
+
+    button {
+      font: inherit;
+      color: inherit;
+      touch-action: manipulation;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent-gold);
+      outline-offset: 2px;
+    }
+
+    /* Skip link */
+    .skip-link {
+      position: absolute;
+      top: 12px;
+      left: 16px;
+      z-index: 100;
+      padding: 10px 16px;
+      border-radius: var(--radius-sm);
+      background-color: var(--accent-gold);
+      color: var(--bg-base);
+      font-size: 0.875rem;
+      font-weight: 600;
+      text-decoration: none;
+      transform: translateY(-220%);
+      transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .skip-link:hover,
+    .skip-link:focus-visible {
+      background-color: var(--accent-gold-hover);
+      color: var(--bg-base);
+    }
+
+    .skip-link:focus-visible {
+      transform: translateY(0);
+      outline: 2px solid var(--text-primary);
+      outline-offset: 2px;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .container {
       width: 100%;
-      background: #181b1f;
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      border-radius: 14px;
-      padding: 28px;
+      max-width: var(--container-max);
+      margin-inline: auto;
+      padding-inline: max(20px, env(safe-area-inset-left)) max(20px, env(safe-area-inset-right));
     }
-    .status {
+
+    /* Top Hardware Rail */
+    .site-header {
+      background-color: var(--bg-rail);
+      border-bottom: 1px solid var(--border-subtle);
+      padding-top: env(safe-area-inset-top);
+    }
+
+    .header-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px 24px;
+      min-height: 64px;
+      padding-block: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .brand-mark {
+      flex-shrink: 0;
+      display: block;
+      width: 34px;
+      height: 34px;
+    }
+
+    .brand-text {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 4px 10px;
+      min-width: 0;
+    }
+
+    .brand-name {
+      font-size: 0.9375rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--text-primary);
+    }
+
+    .brand-codename {
+      font-size: 0.8125rem;
+      color: var(--text-muted);
+    }
+
+    .header-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .rail-tag {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      font-size: 0.85rem;
-      color: #22c55e;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      margin-bottom: 12px;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-surface);
+      font-size: 0.8125rem;
+      color: var(--text-secondary);
+      white-space: nowrap;
     }
-    .dot {
+
+    .rail-tag--accent {
+      border-color: rgba(232, 185, 35, 0.34);
+      background-color: var(--accent-gold-soft);
+      color: var(--accent-gold);
+      font-weight: 500;
+    }
+
+    /* Main Content */
+    .main-content {
+      flex: 1 0 auto;
+      padding-top: clamp(32px, 5vw, 56px);
+      padding-bottom: clamp(44px, 6vw, 72px);
+    }
+
+    .main-content:focus-visible {
+      outline: 2px solid var(--accent-gold);
+      outline-offset: -2px;
+    }
+
+    /* Hero Band */
+    .hero {
+      padding-bottom: clamp(28px, 4vw, 40px);
+      border-bottom: 1px solid var(--border-divider);
+    }
+
+    .hero-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px 24px;
+      margin-bottom: 18px;
+    }
+
+    .hero-title {
+      margin: 0;
+      font-size: clamp(2rem, 4.4vw, 3rem);
+      font-weight: 600;
+      line-height: 1.08;
+      letter-spacing: -0.025em;
+      text-wrap: balance;
+      color: var(--text-primary);
+      max-width: 18ch;
+      scroll-margin-top: 24px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: var(--radius-pill);
+      border: 1px solid rgba(60, 200, 120, 0.36);
+      background-color: var(--accent-emerald-soft);
+      color: var(--accent-emerald-ink);
+      font-size: 0.875rem;
+      font-weight: 500;
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+
+    .status-dot {
       width: 8px;
       height: 8px;
       border-radius: 50%;
-      background: #22c55e;
+      background-color: var(--accent-emerald);
+      flex-shrink: 0;
     }
-    h1 {
-      margin: 0 0 10px;
-      font-size: 1.4rem;
-      letter-spacing: -0.02em;
+
+    .hero-lead {
+      margin: 0 0 22px;
+      max-width: 64ch;
+      font-size: clamp(1rem, 1.4vw, 1.0625rem);
+      line-height: 1.62;
+      color: var(--text-secondary);
     }
-    p {
-      margin: 0;
-      color: #9ca3af;
-      line-height: 1.6;
-      font-size: 0.95rem;
+
+    .hero-lead strong {
+      color: var(--text-primary);
+      font-weight: 600;
     }
-    code {
-      background: #111315;
-      padding: 2px 6px;
-      border-radius: 5px;
-      color: #e5e7eb;
+
+    .hero-lead code {
+      font-family: var(--font-mono);
       font-size: 0.88em;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-divider);
+      color: var(--text-primary);
+    }
+
+    .route-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 24px;
+      padding: 12px 16px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-surface);
+    }
+
+    .route-item {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 4px 10px;
+      min-width: 0;
+      font-size: 0.875rem;
+    }
+
+    .route-label {
+      color: var(--text-muted);
+    }
+
+    .route-value {
+      color: var(--text-primary);
+      font-weight: 500;
+      overflow-wrap: anywhere;
+    }
+
+    .route-divider {
+      width: 1px;
+      height: 16px;
+      background-color: var(--border-subtle);
+      flex-shrink: 0;
+    }
+
+    /* Section Headings */
+    .section-block {
+      margin-top: clamp(32px, 4.5vw, 48px);
+    }
+
+    .section-head {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+      margin-bottom: 18px;
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: 1.25rem;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      line-height: 1.25;
+      text-wrap: balance;
+      color: var(--text-primary);
+      scroll-margin-top: 24px;
+    }
+
+    .section-note {
+      margin: 0;
+      font-size: 0.875rem;
+      color: var(--text-muted);
+      max-width: 68ch;
+    }
+
+    /* Signature Signal-Path & Isolation Schematic (directly on canvas, zero nested cards) */
+    .topology-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto minmax(228px, 0.38fr);
+      gap: 18px;
+      align-items: stretch;
+    }
+
+    .pipeline-track {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 22px minmax(0, 1fr) 22px minmax(0, 1fr);
+      gap: 10px 6px;
+      align-items: stretch;
+      min-width: 0;
+    }
+
+    .hop-node {
+      min-width: 0;
+      padding: 16px;
+      border-radius: var(--radius-lg);
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-surface);
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-start;
+      gap: 10px;
+    }
+
+    .hop-node--edge {
+      border-color: rgba(86, 180, 211, 0.36);
+    }
+
+    .hop-node--active {
+      border-color: rgba(232, 185, 35, 0.48);
+    }
+
+    .hop-head {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
+    }
+
+    .hop-name {
+      margin: 0;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: var(--text-primary);
+      line-height: 1.3;
+    }
+
+    .hop-port {
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: var(--accent-cyan-ink);
+      white-space: nowrap;
+    }
+
+    .hop-node--active .hop-port {
+      color: var(--accent-gold);
+    }
+
+    .hop-detail {
+      margin: 0;
+      font-size: 0.8125rem;
+      line-height: 1.5;
+      color: var(--text-muted);
+    }
+
+    .hop-connector {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--accent-gold);
+    }
+
+    .hop-connector svg {
+      display: block;
+      width: 22px;
+      height: 16px;
+    }
+
+    .signal-line {
+      stroke-dasharray: 20;
+      stroke-dashoffset: 0;
+      animation: traceDraw 850ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+
+    @keyframes traceDraw {
+      from {
+        stroke-dashoffset: 20;
+      }
+      to {
+        stroke-dashoffset: 0;
+      }
+    }
+
+    .isolation-wall {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding-inline: 2px;
+    }
+
+    .isolation-rule {
+      flex: 1 1 auto;
+      width: 0;
+      min-height: 20px;
+      border-left: 1px dashed rgba(240, 131, 56, 0.55);
+    }
+
+    .isolation-tag {
+      padding: 4px 9px;
+      border-radius: var(--radius-sm);
+      border: 1px solid rgba(240, 131, 56, 0.38);
+      background-color: var(--accent-copper-soft);
+      color: var(--accent-copper-ink);
+      font-size: 0.75rem;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .private-zone {
+      min-width: 0;
+      padding: 16px;
+      border-radius: var(--radius-lg);
+      border: 1px dashed var(--border-strong);
+      background-color: var(--bg-console);
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-start;
+      gap: 10px;
+    }
+
+    .private-zone-title {
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .private-zone-title svg {
+      flex-shrink: 0;
+      color: var(--accent-copper-ink);
+    }
+
+    .private-zone-desc {
+      margin: 0;
+      font-size: 0.8125rem;
+      line-height: 1.45;
+      color: var(--text-muted);
+    }
+
+    /* Asymmetric Workspace: Operator Guide (1.35fr) + Spec Ledger (0.85fr) */
+    .split-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(290px, 0.85fr);
+      gap: clamp(24px, 3.5vw, 40px);
+      align-items: start;
+    }
+
+    .deploy-col {
+      min-width: 0;
+    }
+
+    /* Mode Tablist */
+    .mode-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+
+    .mode-tab {
+      min-height: 40px;
+      padding: 8px 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-surface);
+      color: var(--text-secondary);
+      font-size: 0.875rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+    }
+
+    .mode-tab:hover {
+      background-color: var(--bg-elevated);
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
+
+    .mode-tab[aria-selected="true"] {
+      background-color: var(--accent-gold);
+      border-color: var(--accent-gold);
+      color: var(--bg-base);
+      font-weight: 600;
+    }
+
+    .mode-tab[aria-selected="true"]:hover {
+      background-color: var(--accent-gold-hover);
+      border-color: var(--accent-gold-hover);
+      color: var(--bg-base);
+    }
+
+    /* Steps List */
+    .step-list {
+      margin: 0 0 22px;
+      padding: 0;
+      list-style: none;
+      counter-reset: deploy-step;
+      border-top: 1px solid var(--border-divider);
+    }
+
+    .step-list li {
+      counter-increment: deploy-step;
+      display: grid;
+      grid-template-columns: 28px minmax(0, 1fr);
+      gap: 12px;
+      padding-block: 12px;
+      border-bottom: 1px solid var(--border-divider);
+      font-size: 0.9375rem;
+      color: var(--text-secondary);
+    }
+
+    .step-list li::before {
+      content: counter(deploy-step);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      margin-top: 1px;
+      border-radius: 4px;
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-surface);
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--accent-gold);
+    }
+
+    .step-copy {
+      min-width: 0;
+      max-width: 66ch;
+    }
+
+    .step-copy strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .step-copy code {
+      font-family: var(--font-mono);
+      font-size: 0.86em;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      overflow-wrap: anywhere;
+    }
+
+    /* Recessed Code Wells (directly on canvas, zero nested cards) */
+    .code-panel {
+      margin-bottom: 16px;
+      border-radius: var(--radius-lg);
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-console);
+      overflow: hidden;
+    }
+
+    .code-panel:last-child {
+      margin-bottom: 0;
+    }
+
+    .code-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      padding: 10px 16px;
+      background-color: var(--bg-surface);
+      border-bottom: 1px solid var(--border-divider);
+    }
+
+    .code-path {
+      font-size: 0.8125rem;
+      color: var(--text-secondary);
+      overflow-wrap: anywhere;
+    }
+
+    .btn-copy {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 32px;
+      padding: 4px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-elevated);
+      color: var(--text-primary);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+    }
+
+    .btn-copy:hover {
+      background-color: var(--bg-hover);
+      border-color: var(--border-strong);
+    }
+
+    .btn-copy.is-copied {
+      border-color: rgba(60, 200, 120, 0.48);
+      background-color: var(--accent-emerald-soft);
+      color: var(--accent-emerald-ink);
+    }
+
+    .btn-copy svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+    }
+
+    .code-pre {
+      margin: 0;
+      padding: 16px;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 0.84375rem;
+      line-height: 1.6;
+      color: var(--text-primary);
+      tab-size: 2;
+      overscroll-behavior-x: contain;
+    }
+
+    .code-comment {
+      color: var(--text-muted);
+    }
+
+    .code-host {
+      color: var(--accent-gold);
+    }
+
+    .code-dir {
+      color: var(--accent-cyan-ink);
+    }
+
+    .tab-panel[hidden] {
+      display: none;
+    }
+
+    /* Hardware & Edge Spec Ledger */
+    .spec-plate {
+      min-width: 0;
+      border-radius: var(--radius-lg);
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-surface);
+      padding: 20px;
+    }
+
+    @media (min-width: 961px) {
+      .spec-plate {
+        position: sticky;
+        top: 24px;
+      }
+    }
+
+    .spec-plate-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border-divider);
+    }
+
+    .spec-plate-title {
+      margin: 0;
+      font-size: 1.0625rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      text-wrap: balance;
+      color: var(--text-primary);
+    }
+
+    .spec-plate-sub {
+      font-size: 0.8125rem;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .spec-list {
+      margin: 0;
+    }
+
+    .spec-row {
+      display: grid;
+      grid-template-columns: 108px minmax(0, 1fr);
+      gap: 4px 14px;
+      padding-block: 11px;
+      border-bottom: 1px solid var(--border-divider);
+      align-items: baseline;
+    }
+
+    .spec-row:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+
+    .spec-row dt {
+      font-size: 0.8125rem;
+      font-weight: 500;
+      color: var(--text-muted);
+    }
+
+    .spec-row dd {
+      margin: 0;
+      min-width: 0;
+      font-size: 0.875rem;
+      color: var(--text-primary);
+      overflow-wrap: anywhere;
+    }
+
+    .spec-sub {
+      display: block;
+      margin-top: 2px;
+      font-size: 0.8125rem;
+      color: var(--text-muted);
+    }
+
+    /* Security Boundary Banner (uniform 1px border, zero side-stripe) */
+    .security-banner {
+      display: grid;
+      grid-template-columns: 20px minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+      padding: 18px 20px;
+      border-radius: var(--radius-lg);
+      border: 1px solid rgba(240, 131, 56, 0.34);
+      background-color: var(--accent-copper-soft);
+    }
+
+    .security-icon {
+      width: 20px;
+      height: 20px;
+      margin-top: 2px;
+      color: var(--accent-copper-ink);
+    }
+
+    .security-body {
+      min-width: 0;
+    }
+
+    .security-title {
+      margin: 0 0 6px;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: var(--accent-copper-ink);
+      text-wrap: balance;
+    }
+
+    .security-text {
+      margin: 0 0 12px;
+      max-width: 74ch;
+      font-size: 0.875rem;
+      line-height: 1.55;
+      color: var(--text-primary);
+    }
+
+    .port-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .port-chip {
+      padding: 4px 9px;
+      border-radius: 4px;
+      border: 1px solid rgba(240, 239, 234, 0.14);
+      background-color: var(--bg-base);
+      font-size: 0.75rem;
+      color: var(--text-secondary);
+    }
+
+    .port-chip strong {
+      color: var(--accent-copper-ink);
+      font-weight: 600;
+    }
+
+    /* Footer */
+    .site-footer {
+      margin-top: auto;
+      border-top: 1px solid var(--border-divider);
+      background-color: var(--bg-rail);
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 24px;
+      padding-block: 18px;
+      font-size: 0.8125rem;
+      color: var(--text-muted);
+    }
+
+    .footer-inner code {
+      font-family: var(--font-mono);
+      color: var(--text-secondary);
+    }
+
+    /* Responsive Breakpoints */
+    @media (max-width: 960px) {
+      .topology-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 16px;
+      }
+
+      .isolation-wall {
+        flex-direction: row;
+        padding-inline: 0;
+      }
+
+      .isolation-rule {
+        width: auto;
+        min-height: 0;
+        height: 0;
+        border-left: none;
+        border-top: 1px dashed rgba(240, 131, 56, 0.55);
+      }
+
+      .split-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    @media (max-width: 680px) {
+      .pipeline-track {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 8px;
+      }
+
+      .hop-connector {
+        height: 22px;
+      }
+
+      .hop-connector svg {
+        transform: rotate(90deg);
+      }
+
+      .route-divider {
+        display: none;
+      }
+
+      .route-strip {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 8px;
+      }
+
+      .spec-row {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 2px;
+      }
+
+      .spec-plate,
+      .security-banner {
+        padding: 16px;
+      }
+
+      .mode-tab {
+        flex: 1 1 0;
+        min-height: 44px;
+        padding-inline: 10px;
+        text-align: center;
+      }
+
+      .btn-copy {
+        min-height: 38px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
     }
   </style>
 </head>
 <body>
-  <main>
-    <div class="status"><span class="dot"></span>CADDY + CLOUDFLARE TUNNEL ONLINE</div>
-    <h1>POCO F4 Home Server</h1>
-    <p>
-      Reverse proxy <code>Caddy</code> berjalan normal di atas Ubuntu 24.04 ARM64.
-      Ubah <code>ubuntu/caddy/Caddyfile</code> atau taruh file web Anda di
-      <code>ubuntu/sites/</code> untuk mulai meng-hosting situs publik.
-    </p>
+  <a class="skip-link" href="#main-content">Lompat ke konten utama</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect x="2" y="2" width="60" height="60" rx="14" fill="#111210" stroke="#E8B923" stroke-width="2.5" />
+          <rect x="12" y="14" width="40" height="11" rx="3" fill="#191A17" stroke="#E8B923" stroke-width="1.5" />
+          <circle cx="19" cy="19.5" r="2.5" fill="#3CC878" />
+          <rect x="26" y="18" width="19" height="3" rx="1.5" fill="#F0EFEA" fill-opacity="0.72" />
+          <rect x="12" y="29" width="40" height="11" rx="3" fill="#191A17" stroke="#56B4D3" stroke-opacity="0.65" stroke-width="1.5" />
+          <circle cx="19" cy="34.5" r="2.5" fill="#56B4D3" />
+          <rect x="26" y="33" width="15" height="3" rx="1.5" fill="#B8B8AE" fill-opacity="0.68" />
+          <rect x="12" y="44" width="40" height="8" rx="2.5" fill="#191A17" stroke="#F0EFEA" stroke-opacity="0.22" stroke-width="1.2" />
+          <rect x="17" y="46.75" width="14" height="2.5" rx="1.25" fill="#E8B923" />
+          <rect x="35" y="46.75" width="12" height="2.5" rx="1.25" fill="#3CC878" />
+        </svg>
+        <div class="brand-text">
+          <span class="brand-name" translate="no">POCO F4 Home Server</span>
+          <span class="brand-codename mono" translate="no">munch / aarch64</span>
+        </div>
+      </div>
+
+      <div class="header-meta">
+        <span class="rail-tag mono" translate="no">public-edge</span>
+        <span class="rail-tag rail-tag--accent mono" translate="no">Caddy :80</span>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="main-content" tabindex="-1">
+    <div class="container">
+      <section class="hero" aria-labelledby="hero-heading">
+        <div class="hero-head">
+          <h1 id="hero-heading" class="hero-title" translate="no">POCO F4 Home Server</h1>
+          <div class="status-pill" role="status">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span>Edge <span translate="no">Caddy</span> Aktif</span>
+          </div>
+        </div>
+
+        <p class="hero-lead">
+          Halaman bawaan ini menandakan jalur <strong translate="no">Cloudflare Tunnel</strong> ke reverse proxy
+          <strong translate="no">Caddy</strong> pada <span translate="no">Ubuntu&nbsp;24.04 LTS ARM64</span> telah
+          tersambung. Permintaan jatuh ke rute fallback <code translate="no">:80</code> karena hostname belum
+          dipetakan di <code translate="no">ubuntu/caddy/Caddyfile</code>.
+        </p>
+
+        <div class="route-strip" aria-label="Ringkasan rute aktif">
+          <div class="route-item">
+            <span class="route-label">Host yang diakses</span>
+            <span id="detected-host" class="route-value mono" translate="no">http://caddy:80</span>
+          </div>
+          <span class="route-divider" aria-hidden="true"></span>
+          <div class="route-item">
+            <span class="route-label">Direktori default</span>
+            <span class="route-value mono" translate="no">/srv/sites/default</span>
+          </div>
+          <span class="route-divider" aria-hidden="true"></span>
+          <div class="route-item">
+            <span class="route-label">Kompresi</span>
+            <span class="route-value mono" translate="no">zstd, gzip</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="section-block" aria-labelledby="topology-heading">
+        <div class="section-head">
+          <h2 id="topology-heading" class="section-title">Alur Trafik dan Isolasi Jaringan</h2>
+          <p class="section-note">
+            Trafik web publik dikurung pada bridge <span class="mono" translate="no">public-edge</span> dan terpisah total dari layanan privat homelab.
+          </p>
+        </div>
+
+        <div class="topology-grid">
+          <div class="pipeline-track" aria-label="Tahapan penerusan trafik publik">
+            <div class="hop-node hop-node--edge">
+              <div class="hop-head">
+                <h3 class="hop-name" translate="no">Cloudflare Edge</h3>
+                <span class="hop-port mono" translate="no">HTTPS :443</span>
+              </div>
+              <p class="hop-detail">
+                Mengakhiri TLS publik dan melindungi IP rumah tanpa port forwarding router.
+              </p>
+            </div>
+
+            <div class="hop-connector" aria-hidden="true">
+              <svg viewBox="0 0 24 16" fill="none">
+                <path class="signal-line" d="M2 8H20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                <path d="M15 3.5L20.5 8L15 12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+
+            <div class="hop-node">
+              <div class="hop-head">
+                <h3 class="hop-name mono" translate="no">cloudflared</h3>
+                <span class="hop-port mono" translate="no">public-edge</span>
+              </div>
+              <p class="hop-detail">
+                Container tunnel keluar pada profile <span class="mono" translate="no">hosting</span>, meneruskan HTTP internal ke <span class="mono" translate="no">caddy:80</span>.
+              </p>
+            </div>
+
+            <div class="hop-connector" aria-hidden="true">
+              <svg viewBox="0 0 24 16" fill="none">
+                <path class="signal-line" d="M2 8H20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                <path d="M15 3.5L20.5 8L15 12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+
+            <div class="hop-node hop-node--active">
+              <div class="hop-head">
+                <h3 class="hop-name" translate="no">Caddy 2</h3>
+                <span class="hop-port mono" translate="no">HTTP :80</span>
+              </div>
+              <p class="hop-detail">
+                Menyajikan berkas read-only <span class="mono" translate="no">./sites</span> dan header keamanan (<span class="mono" translate="no">nosniff</span>, <span class="mono" translate="no">SAMEORIGIN</span>).
+              </p>
+            </div>
+          </div>
+
+          <div class="isolation-wall" aria-hidden="true">
+            <span class="isolation-rule"></span>
+            <span class="isolation-tag">Batas Isolasi</span>
+            <span class="isolation-rule"></span>
+          </div>
+
+          <div class="private-zone">
+            <h3 class="private-zone-title">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="4" y="11" width="16" height="10" rx="2" />
+                <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+              </svg>
+              <span>Jalur Privat <span translate="no">Tailscale</span></span>
+            </h3>
+            <p class="private-zone-desc">
+              <span translate="no">POCO Panel</span>, <span translate="no">Hermes WebUI</span>,
+              <span translate="no">9Router</span> (<span class="mono" translate="no">ai-net</span>), dan layanan
+              homelab hanya terikat pada <span class="mono" translate="no">127.0.0.1</span> serta
+              <span translate="no">Tailscale Serve</span>.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="section-block" aria-labelledby="deploy-heading">
+        <div class="split-grid">
+          <div class="deploy-col">
+            <div class="section-head">
+              <h2 id="deploy-heading" class="section-title">Mulai Hosting Situs Anda</h2>
+              <p class="section-note">
+                Pilih skenario di bawah, sunting <span class="mono" translate="no">ubuntu/caddy/Caddyfile</span> (atau melalui tab Hosting di <span translate="no">POCO Panel</span>), lalu muat ulang <span translate="no">Caddy</span>.
+              </p>
+            </div>
+
+            <div class="mode-bar" role="tablist" aria-label="Pilih skenario deployment Caddy">
+              <button
+                id="tab-btn-static"
+                class="mode-tab"
+                type="button"
+                role="tab"
+                aria-selected="true"
+                aria-controls="panel-static"
+                data-mode="static"
+              >Situs Statis</button>
+              <button
+                id="tab-btn-docker"
+                class="mode-tab"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-docker"
+                data-mode="docker"
+                tabindex="-1"
+              >Docker</button>
+              <button
+                id="tab-btn-host"
+                class="mode-tab"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-host"
+                data-mode="host"
+                tabindex="-1"
+              >Host Ubuntu</button>
+            </div>
+
+            <div id="panel-static" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-static">
+              <ol class="step-list">
+                <li>
+                  <div class="step-copy">
+                    <strong>Taruh berkas situs</strong> di folder <code translate="no">ubuntu/sites/web-anda/</code>. Volume ini di-mount read-only ke <code translate="no">/srv/sites/web-anda</code> di dalam container <code translate="no">caddy</code>.
+                  </div>
+                </li>
+                <li>
+                  <div class="step-copy">
+                    <strong>Tambahkan blok domain</strong> pada <code translate="no">ubuntu/caddy/Caddyfile</code> memakai direktif <code translate="no">root</code> dan <code translate="no">file_server</code>.
+                  </div>
+                </li>
+                <li>
+                  <div class="step-copy">
+                    <strong>Arahkan Public Hostname</strong> di <span translate="no">Cloudflare Zero Trust</span> untuk domain tersebut ke layanan <code translate="no">HTTP</code> dengan tujuan <code translate="no">caddy:80</code>.
+                  </div>
+                </li>
+                <li>
+                  <div class="step-copy">
+                    <strong>Muat ulang konfigurasi</strong> tanpa menghentikan container dengan perintah reload di bawah.
+                  </div>
+                </li>
+              </ol>
+
+              <div class="code-panel">
+                <div class="code-bar">
+                  <span class="code-path mono" translate="no">ubuntu/caddy/Caddyfile</span>
+                  <button class="btn-copy" type="button" data-copy-target="snippet-static">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="9" y="9" width="13" height="13" rx="2" />
+                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                    </svg>
+                    <span>Salin konfigurasi</span>
+                  </button>
+                </div>
+                <pre id="snippet-static" class="code-pre" translate="no"><code><span class="code-comment"># Situs statis dari ubuntu/sites/web-anda/</span>
+<span class="code-host">http://web.domainanda.com</span> {
+  <span class="code-dir">encode</span> zstd gzip
+  <span class="code-dir">root</span> * /srv/sites/web-anda
+  <span class="code-dir">file_server</span>
+}</code></pre>
+              </div>
+            </div>
+
+            <div id="panel-docker" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-docker" hidden>
+              <ol class="step-list">
+                <li>
+                  <div class="step-copy">
+                    <strong>Hubungkan container aplikasi</strong> ke network Docker <code translate="no">public-edge</code> agar dapat dijangkau oleh <code translate="no">caddy</code> tanpa membuka port host.
+                  </div>
+                </li>
+                <li>
+                  <div class="step-copy">
+                    <strong>Tambahkan aturan <code translate="no">reverse_proxy</code></strong> di <code translate="no">ubuntu/caddy/Caddyfile</code> menuju nama container dan port internalnya.
+                  </div>
+                </li>
+                <li>
+                  <div class="step-copy">
+                    <strong>Petakan Public Hostname</strong> di <span translate="no">Cloudflare Zero Trust</span> ke <code translate="no">http://caddy:80</code>, lalu muat ulang <code translate="no">Caddy</code>.
+                  </div>
+                </li>
+              </ol>
+
+              <div class="code-panel">
+                <div class="code-bar">
+                  <span class="code-path mono" translate="no">ubuntu/caddy/Caddyfile</span>
+                  <button class="btn-copy" type="button" data-copy-target="snippet-docker">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="9" y="9" width="13" height="13" rx="2" />
+                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                    </svg>
+                    <span>Salin konfigurasi</span>
+                  </button>
+                </div>
+                <pre id="snippet-docker" class="code-pre" translate="no"><code><span class="code-comment"># Reverse proxy ke container lain di network public-edge</span>
+<span class="code-host">http://app.domainanda.com</span> {
+  <span class="code-dir">encode</span> zstd gzip
+  <span class="code-dir">reverse_proxy</span> nama-container-app:5000
+}</code></pre>
+              </div>
+            </div>
+
+            <div id="panel-host" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-host" hidden>
+              <ol class="step-list">
+                <li>
+                  <div class="step-copy">
+                    <strong>Jalankan layanan publik Anda</strong> pada host <span translate="no">Ubuntu&nbsp;24.04</span> (misalnya pada port <code translate="no">4000</code>). Container <code translate="no">caddy</code> sudah memetakan <code translate="no">host.docker.internal</code> ke gateway host.
+                  </div>
+                </li>
+                <li>
+                  <div class="step-copy">
+                    <strong>Tambahkan blok proxy host</strong> pada <code translate="no">ubuntu/caddy/Caddyfile</code> dan pastikan port tersebut bukan layanan admin privat.
+                  </div>
+                </li>
+                <li>
+                  <div class="step-copy">
+                    <strong>Petakan Public Hostname</strong> di <span translate="no">Cloudflare Zero Trust</span> ke <code translate="no">http://caddy:80</code>, lalu muat ulang <code translate="no">Caddy</code>.
+                  </div>
+                </li>
+              </ol>
+
+              <div class="code-panel">
+                <div class="code-bar">
+                  <span class="code-path mono" translate="no">ubuntu/caddy/Caddyfile</span>
+                  <button class="btn-copy" type="button" data-copy-target="snippet-host">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="9" y="9" width="13" height="13" rx="2" />
+                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                    </svg>
+                    <span>Salin konfigurasi</span>
+                  </button>
+                </div>
+                <pre id="snippet-host" class="code-pre" translate="no"><code><span class="code-comment"># Reverse proxy ke aplikasi publik pada host Ubuntu</span>
+<span class="code-host">http://api.domainanda.com</span> {
+  <span class="code-dir">encode</span> zstd gzip
+  <span class="code-dir">reverse_proxy</span> host.docker.internal:4000
+}</code></pre>
+              </div>
+            </div>
+
+            <div class="code-panel">
+              <div class="code-bar">
+                <span class="code-path">Reload <span translate="no">Caddy</span></span>
+                <button class="btn-copy" type="button" data-copy-target="snippet-reload">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="9" width="13" height="13" rx="2" />
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                  </svg>
+                  <span>Salin perintah</span>
+                </button>
+              </div>
+              <pre id="snippet-reload" class="code-pre" translate="no"><code>docker exec caddy caddy reload --config /etc/caddy/Caddyfile</code></pre>
+            </div>
+          </div>
+
+          <aside class="spec-plate" aria-labelledby="spec-heading">
+            <div class="spec-plate-head">
+              <h2 id="spec-heading" class="spec-plate-title">Spesifikasi Node</h2>
+              <span class="spec-plate-sub mono" translate="no">ARM64 24/7</span>
+            </div>
+
+            <dl class="spec-list">
+              <div class="spec-row">
+                <dt>Perangkat</dt>
+                <dd>
+                  <span translate="no">Xiaomi POCO F4</span>
+                  <span class="spec-sub mono" translate="no">Codename: munch</span>
+                </dd>
+              </div>
+              <div class="spec-row">
+                <dt>Prosesor</dt>
+                <dd>
+                  <span translate="no">Snapdragon 870</span>
+                  <span class="spec-sub mono" translate="no">8-core ARM64 (aarch64)</span>
+                </dd>
+              </div>
+              <div class="spec-row">
+                <dt>Host &amp; Kernel</dt>
+                <dd>
+                  <span translate="no">LineageOS 23.2</span> + <span translate="no">Ki-Kernel</span>
+                  <span class="spec-sub">Bypass <span class="mono">45%–55%</span>, ZRAM <span class="mono">3&nbsp;GiB</span></span>
+                </dd>
+              </div>
+              <div class="spec-row">
+                <dt>Sistem Linux</dt>
+                <dd>
+                  <span translate="no">Ubuntu 24.04 LTS</span>
+                  <span class="spec-sub">Via <span translate="no">Droidspaces</span> (<span class="mono" translate="no">systemd PID&nbsp;1</span>)</span>
+                </dd>
+              </div>
+              <div class="spec-row">
+                <dt>Reverse Proxy</dt>
+                <dd>
+                  <span class="mono" translate="no">caddy:2-alpine</span>
+                  <span class="spec-sub">Limit <span class="mono">128&nbsp;MB</span>, <span class="mono" translate="no">auto_https off</span></span>
+                </dd>
+              </div>
+              <div class="spec-row">
+                <dt>Tunnel Edge</dt>
+                <dd>
+                  <span translate="no">Cloudflare Tunnel</span>
+                  <span class="spec-sub">Profile Docker <span class="mono" translate="no">hosting</span> (<span class="mono">128&nbsp;MB</span>)</span>
+                </dd>
+              </div>
+              <div class="spec-row">
+                <dt>Isolasi</dt>
+                <dd>
+                  <span class="mono" translate="no">public-edge</span>
+                  <span class="spec-sub">Bridge terpisah dari <span class="mono" translate="no">ai-net</span></span>
+                </dd>
+              </div>
+            </dl>
+          </aside>
+        </div>
+      </section>
+
+      <section class="section-block" aria-labelledby="security-heading">
+        <div class="security-banner">
+          <svg class="security-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            <path d="M12 8v4" />
+            <path d="M12 16h.01" />
+          </svg>
+          <div class="security-body">
+            <h2 id="security-heading" class="security-title">Batas Keamanan Port Privat</h2>
+            <p class="security-text">
+              Jangan pernah mengarahkan <span class="mono" translate="no">reverse_proxy</span> publik di
+              <span class="mono" translate="no">Caddyfile</span> ke layanan admin atau homelab privat. Seluruh port di
+              bawah wajib tetap diakses melalui <span translate="no">Tailscale Serve</span>:
+            </p>
+            <ul class="port-chips" aria-label="Daftar port layanan privat">
+              <li class="port-chip mono" translate="no"><strong>7777</strong> POCO Panel</li>
+              <li class="port-chip mono" translate="no"><strong>8787</strong> Hermes WebUI</li>
+              <li class="port-chip mono" translate="no"><strong>20128</strong> 9Router</li>
+              <li class="port-chip mono" translate="no"><strong>3001</strong> Uptime Kuma</li>
+              <li class="port-chip mono" translate="no"><strong>5678</strong> n8n</li>
+              <li class="port-chip mono" translate="no"><strong>3000/3080</strong> AdGuard Home</li>
+              <li class="port-chip mono" translate="no"><strong>8222</strong> Vaultwarden</li>
+              <li class="port-chip mono" translate="no"><strong>8082</strong> Stirling PDF</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </div>
   </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Dilayani dari <code translate="no">ubuntu/sites/default/index.html</code></span>
+      <span class="mono" translate="no">Docker profile: hosting</span>
+    </div>
+  </footer>
+
+  <div id="live-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // Show real Host header if served over HTTP/HTTPS (never fake data on file://)
+      var hostEl = document.getElementById('detected-host');
+      if (hostEl && window.location && (window.location.protocol === 'http:' || window.location.protocol === 'https:') && window.location.host) {
+        hostEl.textContent = window.location.host;
+      }
+
+      // WAI-ARIA tablist for deployment recipes + safe URL query sync
+      var tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"][data-mode]'));
+      var panels = {
+        static: document.getElementById('panel-static'),
+        docker: document.getElementById('panel-docker'),
+        host: document.getElementById('panel-host')
+      };
+
+      function activateMode(mode, focusTab, syncUrl) {
+        if (!panels[mode]) return;
+        tabs.forEach(function (tab) {
+          var isSelected = tab.getAttribute('data-mode') === mode;
+          tab.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+          tab.setAttribute('tabindex', isSelected ? '0' : '-1');
+          if (isSelected && focusTab) {
+            tab.focus();
+          }
+        });
+
+        Object.keys(panels).forEach(function (key) {
+          if (panels[key]) {
+            panels[key].hidden = key !== mode;
+          }
+        });
+
+        if (syncUrl && window.history && typeof window.history.replaceState === 'function' && window.location.protocol !== 'file:') {
+          try {
+            var url = new URL(window.location.href);
+            url.searchParams.set('mode', mode);
+            window.history.replaceState(null, '', url.toString());
+          } catch (_) {
+            // Ignore restricted URL environments
+          }
+        }
+      }
+
+      tabs.forEach(function (tab, index) {
+        tab.addEventListener('click', function () {
+          activateMode(tab.getAttribute('data-mode'), false, true);
+        });
+
+        tab.addEventListener('keydown', function (event) {
+          var nextIndex = -1;
+          if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+          else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
+          else if (event.key === 'Home') nextIndex = 0;
+          else if (event.key === 'End') nextIndex = tabs.length - 1;
+
+          if (nextIndex !== -1) {
+            event.preventDefault();
+            activateMode(tabs[nextIndex].getAttribute('data-mode'), true, true);
+          }
+        });
+      });
+
+      try {
+        var params = new URLSearchParams(window.location.search);
+        var initialMode = params.get('mode');
+        if (initialMode && panels[initialMode]) {
+          activateMode(initialMode, false, false);
+        }
+      } catch (_) {
+        // Keep default static mode
+      }
+
+      // Copy snippet buttons with accessible aria-live announcement
+      var announcer = document.getElementById('live-announcer');
+      var copyButtons = Array.prototype.slice.call(document.querySelectorAll('.btn-copy[data-copy-target]'));
+
+      function fallbackCopy(text) {
+        var area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        area.style.pointerEvents = 'none';
+        document.body.appendChild(area);
+        area.select();
+        var ok = false;
+        try {
+          ok = document.execCommand('copy');
+        } catch (_) {
+          ok = false;
+        }
+        document.body.removeChild(area);
+        return ok;
+      }
+
+      copyButtons.forEach(function (btn) {
+        var labelSpan = btn.querySelector('span');
+        var originalLabel = labelSpan ? labelSpan.textContent : 'Salin';
+        var resetTimer = null;
+
+        btn.addEventListener('click', function () {
+          var targetId = btn.getAttribute('data-copy-target');
+          var targetEl = targetId ? document.getElementById(targetId) : null;
+          if (!targetEl) return;
+
+          var text = targetEl.textContent || '';
+
+          function markResult(success) {
+            if (resetTimer) window.clearTimeout(resetTimer);
+            if (success) {
+              btn.classList.add('is-copied');
+              if (labelSpan) labelSpan.textContent = 'Tersalin';
+              if (announcer) announcer.textContent = 'Teks berhasil disalin ke papan klip.';
+            } else {
+              if (labelSpan) labelSpan.textContent = 'Gagal salin';
+              if (announcer) announcer.textContent = 'Gagal menyalin otomatis. Pilih teks secara manual.';
+            }
+            resetTimer = window.setTimeout(function () {
+              btn.classList.remove('is-copied');
+              if (labelSpan) labelSpan.textContent = originalLabel;
+            }, 1800);
+          }
+
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(text).then(function () {
+              markResult(true);
+            }, function () {
+              markResult(fallbackCopy(text));
+            });
+          } else {
+            markResult(fallbackCopy(text));
+          }
+        });
+      });
+    })();
+  </script>
 </body>
 </html>

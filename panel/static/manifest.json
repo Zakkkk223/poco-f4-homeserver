@@ -1,13 +1,13 @@
 {
   "name": "POCO Panel — F4 Home Server",
   "short_name": "POCO Panel",
-  "description": "Panel kontrol ringan untuk POCO F4 munch Android Home Server: telemetri 24 jam, Ki-Kernel bypass charging, Docker, Hosting Caddy & Cloudflare Tunnel, dan Terminal Web.",
+  "description": "Panel kontrol ringan untuk POCO F4 munch Android Home Server: telemetri 24 jam, Ki-Kernel bypass charging, Docker, Hosting Caddy & Cloudflare Tunnel, Manajer Berkas, dan Terminal Web.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#111315",
-  "theme_color": "#111315",
+  "background_color": "#111210",
+  "theme_color": "#111210",
   "lang": "id",
   "icons": [
     {

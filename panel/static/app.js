@@ -9,6 +9,39 @@
   const POLL_INTERVAL_MS = 3000;
   const HISTORY_POLL_MS = 60000;
   const TERMINAL_MAX_CHARS = 120000;
+  const BLANK_IMG_DATA_URI =
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'/%3E";
+
+  const DATETIME_FMT = new Intl.DateTimeFormat('id-ID', {
+    year: 'numeric',
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  const SHORT_TIME_FMT = new Intl.DateTimeFormat('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  const FULL_TIME_FMT = new Intl.DateTimeFormat('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+  const NUM_1_FMT = new Intl.NumberFormat('id-ID', {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
+  const NUM_2_FMT = new Intl.NumberFormat('id-ID', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const NUM_INT_FMT = new Intl.NumberFormat('id-ID', {
+    maximumFractionDigits: 0,
+  });
 
   const LOG_SOURCES = new Set([
     'hermes-webui',
@@ -73,6 +106,7 @@
     overviewInFlight: false,
     isDisconnected: false,
     busyPowerControl: false,
+    lastFocusedEl: null,
     files: {
       loaded: false,
       loading: false,
@@ -147,54 +181,39 @@
     const mins = Math.floor((total % 3600) / 60);
     if (days > 0) return `${days}h ${hours}j ${mins}m`;
     if (hours > 0) return `${hours}j ${mins}m`;
-    return `${mins} menit`;
+    return `${mins}\u00A0menit`;
   }
 
   function formatBytes(bytes) {
     const n = Number(bytes) || 0;
-    if (n < 1024) return `${n} B`;
-    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (n < 1024) return `${NUM_INT_FMT.format(Math.round(n))}\u00A0B`;
+    if (n < 1024 * 1024) return `${NUM_1_FMT.format(n / 1024)}\u00A0KB`;
+    if (n < 1024 * 1024 * 1024) return `${NUM_1_FMT.format(n / (1024 * 1024))}\u00A0MB`;
+    return `${NUM_2_FMT.format(n / (1024 * 1024 * 1024))}\u00A0GB`;
   }
 
   function formatMb(mb) {
     const n = Number(mb) || 0;
-    if (n >= 1024) return `${(n / 1024).toFixed(2)} GB`;
-    return `${n.toFixed(1)} MB`;
+    if (n >= 1024) return `${NUM_2_FMT.format(n / 1024)}\u00A0GB`;
+    return `${NUM_1_FMT.format(n)}\u00A0MB`;
   }
 
   function formatTimestamp(isoStr) {
     if (!isoStr) return '--';
     const d = new Date(isoStr);
     if (Number.isNaN(d.getTime())) return isoStr;
-    return d.toLocaleString('id-ID', {
-      year: 'numeric',
-      month: 'short',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
+    return DATETIME_FMT.format(d);
   }
 
   function formatShortTime(isoStr) {
     if (!isoStr) return '--:--';
     const d = new Date(isoStr);
     if (Number.isNaN(d.getTime())) return '--:--';
-    return d.toLocaleTimeString('id-ID', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
+    return SHORT_TIME_FMT.format(d);
   }
 
   function nowTimeLabel() {
-    return new Date().toLocaleTimeString('id-ID', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
+    return FULL_TIME_FMT.format(new Date());
   }
 
   function progressColorClass(percent) {
@@ -208,7 +227,7 @@
     const el = $(id);
     if (!el) return;
     const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
-    el.style.width = `${clamped.toFixed(1)}%`;
+    el.style.transform = `scaleX(${(clamped / 100).toFixed(4)})`;
     el.classList.remove('progress-fill--emerald', 'progress-fill--amber', 'progress-fill--red');
     const cls = forceClass !== null ? forceClass : progressColorClass(clamped);
     if (cls) el.classList.add(cls);
@@ -233,8 +252,135 @@
   }
 
   /* ------------------------------------------------------------------------
+     Modal Focus Management Helpers
+     ------------------------------------------------------------------------ */
+  function getOpenModals() {
+    return Array.from(document.querySelectorAll('.modal-backdrop')).filter((el) => !el.hidden);
+  }
+
+  function openModalEl(modalId, focusTargetId = null) {
+    const modal = $(modalId);
+    if (!modal) return;
+    if (getOpenModals().length === 0 && document.activeElement instanceof HTMLElement) {
+      state.lastFocusedEl = document.activeElement;
+    }
+    modal.hidden = false;
+    window.setTimeout(() => {
+      const target = focusTargetId
+        ? $(focusTargetId)
+        : modal.querySelector(
+            'input:not([hidden]):not(:disabled), textarea:not([hidden]):not(:disabled), button:not([hidden]):not(:disabled)'
+          );
+      if (target && typeof target.focus === 'function') {
+        target.focus();
+      }
+    }, 30);
+  }
+
+  function closeModalEl(modalId) {
+    const modal = $(modalId);
+    if (!modal || modal.hidden) return;
+    modal.hidden = true;
+    if (getOpenModals().length === 0 && state.lastFocusedEl && typeof state.lastFocusedEl.focus === 'function') {
+      const prev = state.lastFocusedEl;
+      state.lastFocusedEl = null;
+      if (document.contains(prev)) {
+        prev.focus();
+      }
+    }
+  }
+
+  function handleModalFocusTrap(event) {
+    if (event.key !== 'Tab') return;
+    const open = getOpenModals();
+    if (open.length === 0) return;
+    const activeModal = open[open.length - 1];
+    const focusables = Array.from(
+      activeModal.querySelectorAll(
+        'a[href], button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+      )
+    ).filter((el) => !el.hidden && el.offsetParent !== null);
+    if (focusables.length === 0) return;
+
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  /* ------------------------------------------------------------------------
      Toast Notification System
      ------------------------------------------------------------------------ */
+  function createToastIcon(type) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.classList.add('toast-icon');
+
+    const shapes =
+      type === 'success'
+        ? [
+            ['path', { d: 'M22 11.08V12a10 10 0 1 1-5.93-9.14' }],
+            ['polyline', { points: '22 4 12 14.01 9 11.01' }],
+          ]
+        : type === 'error'
+          ? [
+              ['circle', { cx: '12', cy: '12', r: '10' }],
+              ['line', { x1: '15', y1: '9', x2: '9', y2: '15' }],
+              ['line', { x1: '9', y1: '9', x2: '15', y2: '15' }],
+            ]
+          : type === 'warning'
+            ? [
+                ['path', { d: 'M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z' }],
+                ['line', { x1: '12', y1: '9', x2: '12', y2: '13' }],
+                ['line', { x1: '12', y1: '17', x2: '12.01', y2: '17' }],
+              ]
+            : [
+                ['circle', { cx: '12', cy: '12', r: '10' }],
+                ['line', { x1: '12', y1: '16', x2: '12', y2: '12' }],
+                ['line', { x1: '12', y1: '8', x2: '12.01', y2: '8' }],
+              ];
+
+    shapes.forEach(([tag, attrs]) => {
+      const node = document.createElementNS(ns, tag);
+      Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, v));
+      svg.appendChild(node);
+    });
+    return svg;
+  }
+
+  function createCloseIconSvg() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    [
+      ['line', { x1: '18', y1: '6', x2: '6', y2: '18' }],
+      ['line', { x1: '6', y1: '6', x2: '18', y2: '18' }],
+    ].forEach(([tag, attrs]) => {
+      const node = document.createElementNS(ns, tag);
+      Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, v));
+      svg.appendChild(node);
+    });
+    return svg;
+  }
+
   function showToast(message, type = 'info', durationMs = 4200) {
     const container = $('toast-container');
     if (!container) return;
@@ -244,19 +390,21 @@
     toast.setAttribute('role', 'status');
 
     const msgSpan = document.createElement('span');
+    msgSpan.className = 'toast-msg';
     msgSpan.textContent = message;
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'toast-close';
     closeBtn.setAttribute('aria-label', 'Tutup notifikasi');
-    closeBtn.textContent = '×';
+    closeBtn.appendChild(createCloseIconSvg());
 
     const remove = () => {
       if (toast.parentNode) toast.parentNode.removeChild(toast);
     };
 
     closeBtn.addEventListener('click', remove);
+    toast.appendChild(createToastIcon(type));
     toast.appendChild(msgSpan);
     toast.appendChild(closeBtn);
     container.appendChild(toast);
@@ -273,11 +421,13 @@
     const dotSide = $('conn-dot-sidebar');
     const dotMob = $('conn-dot-mobile');
     const textSide = $('conn-text-sidebar');
+    const srMob = $('conn-sr-mobile');
 
     const dotClass = connected ? 'status-dot status-dot--emerald' : 'status-dot status-dot--red';
     if (dotSide) dotSide.className = dotClass;
     if (dotMob) dotMob.className = dotClass;
     if (textSide) textSide.textContent = connected ? 'Terhubung' : 'Terputus';
+    if (srMob) srMob.textContent = connected ? 'Status koneksi: Terhubung' : 'Status koneksi: Terputus';
 
     if (connected) {
       setText('last-sync-sidebar', nowTimeLabel());
@@ -348,18 +498,11 @@
      Authentication Modal
      ------------------------------------------------------------------------ */
   function openLoginModal() {
-    const modal = $('modal-login');
-    if (!modal) return;
-    modal.hidden = false;
-    const input = $('input-login-password');
-    if (input) {
-      window.setTimeout(() => input.focus(), 40);
-    }
+    openModalEl('modal-login', 'input-login-password');
   }
 
   function closeLoginModal() {
-    const modal = $('modal-login');
-    if (modal) modal.hidden = true;
+    closeModalEl('modal-login');
     const errEl = $('login-error-msg');
     if (errEl) {
       errEl.hidden = true;
@@ -395,6 +538,7 @@
         errEl.textContent = 'Masukkan kata sandi terlebih dahulu.';
         errEl.hidden = false;
       }
+      input?.focus();
       return;
     }
 
@@ -438,6 +582,11 @@
       const isActive = btn.dataset.view === viewName;
       btn.classList.toggle('is-active', isActive);
       btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      btn.tabIndex = isActive ? 0 : -1;
+      if (isActive && btn.classList.contains('mobile-tab') && typeof btn.scrollIntoView === 'function') {
+        const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        btn.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', inline: 'nearest', block: 'nearest' });
+      }
     });
 
     if (updateHash && window.location.hash !== `#${viewName}`) {
@@ -558,8 +707,8 @@
       else tempHint.textContent = 'Optimal (< 38°C)';
     }
 
-    setText('power-voltage', `${volt} mV`);
-    setText('power-current', `${curr} mA`);
+    setText('power-voltage', `${NUM_INT_FMT.format(volt)}\u00A0mV`);
+    setText('power-current', `${NUM_INT_FMT.format(curr)}\u00A0mA`);
     setText(
       'power-current-hint',
       battery.bypass_charging ? 'Daya langsung ke motherboard' : curr > 0 ? 'Mengisi baterai' : 'Arus baterai aktif'
@@ -583,6 +732,7 @@
           const selected = p === profile;
           seg.classList.toggle('is-selected', selected);
           seg.setAttribute('aria-checked', selected ? 'true' : 'false');
+          seg.tabIndex = selected ? 0 : -1;
         }
       });
     }
@@ -646,8 +796,8 @@
     const ramUsed = Number(data.ram?.used_mb ?? 0);
     const ramTotal = Number(data.ram?.total_mb ?? 0);
     const ramPct = Number(data.ram?.percent ?? 0);
-    setText('metric-ram-used', `${Math.round(ramUsed)} MB`);
-    setText('metric-ram-total', `dari ${Math.round(ramTotal)} MB`);
+    setText('metric-ram-used', `${NUM_INT_FMT.format(Math.round(ramUsed))}\u00A0MB`);
+    setText('metric-ram-total', `dari ${NUM_INT_FMT.format(Math.round(ramTotal))}\u00A0MB`);
     setText('metric-ram-pct', `${ramPct.toFixed(1)}%`);
     setProgressBar('bar-ram', ramPct);
 
@@ -656,8 +806,8 @@
     const zramTotal = Number(data.zram?.total_mb ?? 0);
     const zramPct = Number(data.zram?.percent ?? 0);
     const zramAlgo = data.zram?.algo || 'zstd';
-    setText('metric-zram-used', `${Math.round(zramUsed)} MB`);
-    setText('metric-zram-total', `dari ${Math.round(zramTotal)} MB (${zramPct.toFixed(1)}%)`);
+    setText('metric-zram-used', `${NUM_INT_FMT.format(Math.round(zramUsed))}\u00A0MB`);
+    setText('metric-zram-total', `dari ${NUM_INT_FMT.format(Math.round(zramTotal))}\u00A0MB (${zramPct.toFixed(1)}%)`);
     setText('metric-zram-algo', zramAlgo);
     setProgressBar('bar-zram', zramPct);
 
@@ -665,17 +815,17 @@
     const diskUsed = Number(data.disk?.used_gb ?? 0);
     const diskTotal = Number(data.disk?.total_gb ?? 0);
     const diskPct = Number(data.disk?.percent ?? 0);
-    setText('metric-disk-used', `${diskUsed.toFixed(1)} GB`);
-    setText('metric-disk-total', `dari ${diskTotal.toFixed(1)} GB`);
+    setText('metric-disk-used', `${diskUsed.toFixed(1)}\u00A0GB`);
+    setText('metric-disk-total', `dari ${diskTotal.toFixed(1)}\u00A0GB`);
     setText('metric-disk-pct', `${diskPct.toFixed(1)}%`);
     setProgressBar('bar-disk', diskPct);
 
     // Network Summary
     const rxMb = Number(data.network?.rx_mb ?? 0);
     const txMb = Number(data.network?.tx_mb ?? 0);
-    setText('summary-net-io', `↓ ${formatMb(rxMb)}  ↑ ${formatMb(txMb)}`);
+    setText('summary-net-io', `Rx ${formatMb(rxMb)} / Tx ${formatMb(txMb)}`);
     const ipParts = [tsIp ? `TS ${tsIp}` : null, wifiIp ? `Wi-Fi ${wifiIp}` : null].filter(Boolean);
-    setText('summary-net-ips', ipParts.length ? ipParts.join(' · ') : '--');
+    setText('summary-net-ips', ipParts.length ? ipParts.join(' / ') : '--');
 
     // Battery & Links
     renderBatterySection(data.battery);
@@ -759,8 +909,8 @@
     const yMid = (yMin + yMax) / 2;
 
     const width = 320;
-    const height = 112;
-    const padLeft = 36;
+    const height = 116;
+    const padLeft = 38;
     const padRight = 8;
     const padTop = 10;
     const padBottom = 22;
@@ -805,26 +955,26 @@
       `<svg class="chart-svg" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">`,
       `<defs>`,
       `<linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">`,
-      `<stop offset="0%" stop-color="${color}" stop-opacity="0.24"/>`,
+      `<stop offset="0%" stop-color="${color}" stop-opacity="0.22"/>`,
       `<stop offset="100%" stop-color="${color}" stop-opacity="0.01"/>`,
       `</linearGradient>`,
       `</defs>`,
-      // Subtle horizontal reference lines
-      `<line x1="${padLeft}" y1="${padTop}" x2="${padLeft + plotW}" y2="${padTop}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>`,
-      `<line x1="${padLeft}" y1="${(padTop + plotH / 2).toFixed(1)}" x2="${padLeft + plotW}" y2="${(padTop + plotH / 2).toFixed(1)}" stroke="rgba(255,255,255,0.05)" stroke-dasharray="2 3" stroke-width="1"/>`,
-      `<line x1="${padLeft}" y1="${yBottom}" x2="${padLeft + plotW}" y2="${yBottom}" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>`,
-      // Y-axis tick labels
-      `<text x="${padLeft - 5}" y="${padTop + 3}" text-anchor="end" font-family="var(--font-mono)" font-size="8.5" fill="#6B7280">${fmtAxis(yMax)}</text>`,
-      `<text x="${padLeft - 5}" y="${(padTop + plotH / 2 + 3).toFixed(1)}" text-anchor="end" font-family="var(--font-mono)" font-size="8.5" fill="#6B7280">${fmtAxis(yMid)}</text>`,
-      `<text x="${padLeft - 5}" y="${yBottom + 3}" text-anchor="end" font-family="var(--font-mono)" font-size="8.5" fill="#6B7280">${fmtAxis(yMin)}</text>`,
+      // Subtle warm-tinted horizontal reference lines
+      `<line x1="${padLeft}" y1="${padTop}" x2="${padLeft + plotW}" y2="${padTop}" stroke="rgba(240,239,234,0.08)" stroke-width="1"/>`,
+      `<line x1="${padLeft}" y1="${(padTop + plotH / 2).toFixed(1)}" x2="${padLeft + plotW}" y2="${(padTop + plotH / 2).toFixed(1)}" stroke="rgba(240,239,234,0.06)" stroke-dasharray="2 3" stroke-width="1"/>`,
+      `<line x1="${padLeft}" y1="${yBottom}" x2="${padLeft + plotW}" y2="${yBottom}" stroke="rgba(240,239,234,0.12)" stroke-width="1"/>`,
+      // Y-axis tick labels (Brushed Pewter #96978D, >= 5.9:1 AA contrast)
+      `<text x="${padLeft - 5}" y="${padTop + 3}" text-anchor="end" font-family="var(--font-mono)" font-size="9" fill="#96978D">${fmtAxis(yMax)}</text>`,
+      `<text x="${padLeft - 5}" y="${(padTop + plotH / 2 + 3).toFixed(1)}" text-anchor="end" font-family="var(--font-mono)" font-size="9" fill="#96978D">${fmtAxis(yMid)}</text>`,
+      `<text x="${padLeft - 5}" y="${yBottom + 3}" text-anchor="end" font-family="var(--font-mono)" font-size="9" fill="#96978D">${fmtAxis(yMin)}</text>`,
       // X-axis time labels
-      `<text x="${padLeft}" y="${height - 4}" text-anchor="start" font-family="var(--font-mono)" font-size="8.5" fill="#6B7280">${startLabel}</text>`,
-      `<text x="${(padLeft + plotW / 2).toFixed(1)}" y="${height - 4}" text-anchor="middle" font-family="var(--font-mono)" font-size="8.5" fill="#6B7280">${midLabel}</text>`,
-      `<text x="${padLeft + plotW}" y="${height - 4}" text-anchor="end" font-family="var(--font-mono)" font-size="8.5" fill="#6B7280">${endLabel}</text>`,
+      `<text x="${padLeft}" y="${height - 4}" text-anchor="start" font-family="var(--font-mono)" font-size="9" fill="#96978D">${startLabel}</text>`,
+      `<text x="${(padLeft + plotW / 2).toFixed(1)}" y="${height - 4}" text-anchor="middle" font-family="var(--font-mono)" font-size="9" fill="#96978D">${midLabel}</text>`,
+      `<text x="${padLeft + plotW}" y="${height - 4}" text-anchor="end" font-family="var(--font-mono)" font-size="9" fill="#96978D">${endLabel}</text>`,
       // Area & line geometry
       `<path d="${areaPath}" fill="url(#${gradId})"/>`,
-      `<path d="${linePath}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`,
-      `<circle cx="${lastX}" cy="${lastY}" r="3" fill="${color}" stroke="#181B1F" stroke-width="1.5"/>`,
+      `<path d="${linePath}" fill="none" stroke="${color}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>`,
+      `<circle cx="${lastX}" cy="${lastY}" r="3.2" fill="${color}" stroke="#191A17" stroke-width="1.6"/>`,
       `</svg>`,
     ].join('');
 
@@ -837,7 +987,7 @@
     setText(
       'history-meta-text',
       points.length > 0
-        ? `Riwayat suhu baterai, CPU, dan RAM (${points.length} titik · ${rangeLabel}).`
+        ? `Riwayat suhu baterai, CPU, dan RAM (${points.length} titik, ${rangeLabel}).`
         : `Riwayat suhu baterai, beban CPU, dan penggunaan RAM (${rangeLabel}).`
     );
 
@@ -850,7 +1000,7 @@
       gradId: 'grad-temp',
       points,
       accessor: (p) => p.temp_c,
-      color: '#F59E0B',
+      color: '#F08338',
       unit: '°C',
       clampPercent: false,
     });
@@ -864,7 +1014,7 @@
       gradId: 'grad-cpu',
       points,
       accessor: (p) => p.cpu_percent,
-      color: '#38BDF8',
+      color: '#56B4D3',
       unit: '%',
       clampPercent: true,
     });
@@ -878,7 +1028,7 @@
       gradId: 'grad-ram',
       points,
       accessor: (p) => p.ram_percent,
-      color: '#22C55E',
+      color: '#3CC878',
       unit: '%',
       clampPercent: true,
     });
@@ -963,7 +1113,8 @@
     for (const { key, label, inputId } of QUICK_LINK_ENTRIES) {
       const val = ($(inputId)?.value || '').trim();
       if (val && !safeHttpUrl(val)) {
-        showFormError(errEl, `${label} harus diawali http:// atau https://`);
+        showFormError(errEl, `${label} harus diawali http:// atau https://.`);
+        $(inputId)?.focus();
         return;
       }
       if (val) {
@@ -972,7 +1123,8 @@
     }
 
     if (Object.keys(payload).length === 0) {
-      showFormError(errEl, 'Isi minimal satu field Host Tailnet atau URL layanan.');
+      showFormError(errEl, 'Isi minimal satu kolom Host Tailnet atau URL layanan.');
+      $('input-tailnet-host')?.focus();
       return;
     }
 
@@ -1093,7 +1245,7 @@
       tokenInput.value = '';
       tokenInput.placeholder = cfg.telegram_configured
         ? '•••••••• (tersimpan — kosongkan jika tidak diubah)'
-        : '123456:ABC-DEF...';
+        : '123456:ABC-DEF…';
     }
 
     const tgBadge = $('telegram-status-badge');
@@ -1132,18 +1284,22 @@
 
     if (Number.isNaN(resumePct) || resumePct < 20 || resumePct > 70) {
       showFormError(errEl, 'Batas Mulai Cas harus antara 20% dan 70%.');
+      $('input-resume-pct')?.focus();
       return;
     }
     if (Number.isNaN(pausePct) || pausePct < 40 || pausePct > 85) {
       showFormError(errEl, 'Batas Bypass harus antara 40% dan 85%.');
+      $('input-pause-pct')?.focus();
       return;
     }
     if (resumePct >= pausePct) {
       showFormError(errEl, 'Batas Mulai Cas harus lebih kecil dari Batas Bypass.');
+      $('input-resume-pct')?.focus();
       return;
     }
     if (Number.isNaN(maxTempC) || maxTempC < 35 || maxTempC > 50) {
       showFormError(errEl, 'Batas Suhu Alert harus antara 35°C dan 50°C.');
+      $('input-max-temp-c')?.focus();
       return;
     }
 
@@ -1198,7 +1354,7 @@
     tbody.innerHTML = '';
 
     if (!Array.isArray(units) || units.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="4" class="table-empty">Tidak ada unit systemd yang terdaftar.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="4" class="table-empty">Belum ada unit systemd terdaftar. Klik Segarkan untuk memeriksa ulang.</td></tr>';
       setText('systemd-count-badge', '0 aktif');
       return;
     }
@@ -1238,6 +1394,7 @@
       statusWrap.className = 'svc-status-cell';
       const dot = document.createElement('span');
       dot.className = `status-dot ${unit.active ? 'status-dot--emerald' : 'status-dot--red'}`;
+      dot.setAttribute('aria-hidden', 'true');
       const stText = document.createElement('span');
       stText.className = 'mono';
       stText.textContent = unit.status || (unit.active ? 'active' : 'inactive');
@@ -1248,7 +1405,7 @@
       const tdMem = document.createElement('td');
       tdMem.setAttribute('data-label', 'Memori');
       tdMem.className = 'mono';
-      tdMem.textContent = unit.memory_mb > 0 ? `${Number(unit.memory_mb).toFixed(1)} MB` : '0.0 MB';
+      tdMem.textContent = unit.memory_mb > 0 ? `${NUM_1_FMT.format(Number(unit.memory_mb))}\u00A0MB` : '0,0\u00A0MB';
 
       const tdActions = document.createElement('td');
       tdActions.className = 'cell-actions';
@@ -1298,7 +1455,7 @@
     tbody.innerHTML = '';
 
     if (!Array.isArray(containers) || containers.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="4" class="table-empty">Tidak ada container Docker ditemukan.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="4" class="table-empty">Tidak ada container Docker yang berjalan. Periksa layanan Docker atau klik Segarkan.</td></tr>';
       setText('docker-count-badge', '0 berjalan');
       return;
     }
@@ -1330,6 +1487,7 @@
       statusWrap.className = 'svc-status-cell';
       const dot = document.createElement('span');
       dot.className = `status-dot ${isRunning ? 'status-dot--emerald' : 'status-dot--red'}`;
+      dot.setAttribute('aria-hidden', 'true');
       const stText = document.createElement('span');
       stText.textContent = ctr.status || ctr.state || '--';
       statusWrap.appendChild(dot);
@@ -1398,7 +1556,7 @@
     const origText = btnEl ? btnEl.textContent : '';
     if (btnEl) {
       btnEl.disabled = true;
-      btnEl.textContent = '...';
+      btnEl.textContent = '…';
     }
 
     try {
@@ -1480,7 +1638,7 @@
     tbody.innerHTML = '';
 
     if (sites.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="3" class="table-empty">Belum ada direktori situs statis di ubuntu/sites/.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="3" class="table-empty">Belum ada situs statis di ubuntu/sites/. Buat folder baru di tab Berkas atau unggah berkas HTML.</td></tr>';
       return;
     }
 
@@ -1524,7 +1682,7 @@
     const nextEnabled = !currentlyRunning;
     const origText = btn.textContent;
     btn.disabled = true;
-    btn.textContent = 'Memproses...';
+    btn.textContent = 'Memproses…';
 
     try {
       const res = await apiRequest('/api/hosting/toggle', {
@@ -1553,7 +1711,7 @@
     const origText = btn ? btn.textContent : '';
     if (btn) {
       btn.disabled = true;
-      btn.textContent = 'Me-reload...';
+      btn.textContent = 'Me-reload…';
     }
 
     try {
@@ -1584,13 +1742,14 @@
       const msg = 'Isi Caddyfile tidak boleh kosong.';
       showFormError(errEl, msg);
       showToast(msg, 'error');
+      editor?.focus();
       return;
     }
 
     const origText = saveBtn ? saveBtn.textContent : '';
     if (saveBtn) {
       saveBtn.disabled = true;
-      saveBtn.textContent = 'Menyimpan...';
+      saveBtn.textContent = 'Menyimpan…';
     }
 
     try {
@@ -1857,9 +2016,9 @@
 
     setText(
       'files-stats-badge',
-      `${f.totalDirs} folder · ${f.totalFiles} berkas · ${formatBytes(f.totalSizeBytes)}`
+      `${f.totalDirs} folder, ${f.totalFiles} berkas (${formatBytes(f.totalSizeBytes)})`
     );
-    setText('files-max-upload-hint', `Maks. unggah: ${f.maxUploadMb || 100} MB`);
+    setText('files-max-upload-hint', `Maks. unggah: ${f.maxUploadMb || 100}\u00A0MB`);
 
     if (visible.length === 0) {
       const tr = document.createElement('tr');
@@ -1868,8 +2027,8 @@
       td.colSpan = 5;
       td.className = 'table-empty';
       td.textContent = f.searchQuery.trim()
-        ? `Tidak ada berkas yang cocok dengan "${f.searchQuery.trim()}".`
-        : 'Folder ini kosong. Seret berkas ke sini atau klik "Unggah Berkas".';
+        ? `Tidak ada berkas yang cocok dengan “${f.searchQuery.trim()}”.`
+        : 'Folder ini kosong. Seret berkas ke sini atau klik “Unggah Berkas”.';
       tr.appendChild(td);
       tbody.appendChild(tr);
       updateFilesSelectionUI();
@@ -1926,7 +2085,7 @@
         if (entry.is_dir) parts.push('folder');
         else if (entry.extension) parts.push(`.${entry.extension}`);
         if (entry.permissions) parts.push(entry.permissions);
-        meta.textContent = parts.join(' · ');
+        meta.textContent = parts.join(' / ');
         copy.appendChild(meta);
       }
 
@@ -2219,14 +2378,11 @@
     const errEl = $('mkdir-error-msg');
     if (input) input.value = '';
     if (errEl) errEl.hidden = true;
-    const modal = $('modal-file-mkdir');
-    if (modal) modal.hidden = false;
-    if (input) window.setTimeout(() => input.focus(), 40);
+    openModalEl('modal-file-mkdir', 'input-mkdir-name');
   }
 
   function closeMkdirModal() {
-    const modal = $('modal-file-mkdir');
-    if (modal) modal.hidden = true;
+    closeModalEl('modal-file-mkdir');
   }
 
   async function handleMkdirSubmit(event) {
@@ -2238,7 +2394,8 @@
 
     const name = (input?.value || '').trim();
     if (!isValidEntryName(name)) {
-      showFormError(errEl, 'Masukkan nama folder yang valid tanpa karakter "/" atau "..".');
+      showFormError(errEl, 'Masukkan nama folder yang valid tanpa karakter “/” atau “..”.');
+      input?.focus();
       return;
     }
 
@@ -2249,7 +2406,7 @@
         body: { path: state.files.currentPath || '', name },
       });
       closeMkdirModal();
-      showToast(res?.message || `Folder "${name}" berhasil dibuat.`, 'success');
+      showToast(res?.message || `Folder “${name}” berhasil dibuat.`, 'success');
       await fetchFiles(state.files.currentPath, false);
     } catch (err) {
       showFormError(errEl, err.message || 'Gagal membuat folder.');
@@ -2267,14 +2424,11 @@
     if (nameInput) nameInput.value = '';
     if (contentInput) contentInput.value = '';
     if (errEl) errEl.hidden = true;
-    const modal = $('modal-file-new');
-    if (modal) modal.hidden = false;
-    if (nameInput) window.setTimeout(() => nameInput.focus(), 40);
+    openModalEl('modal-file-new', 'input-newfile-name');
   }
 
   function closeNewFileModal() {
-    const modal = $('modal-file-new');
-    if (modal) modal.hidden = true;
+    closeModalEl('modal-file-new');
   }
 
   async function handleNewFileSubmit(event) {
@@ -2288,7 +2442,8 @@
     const name = (nameInput?.value || '').trim();
     const content = contentInput ? contentInput.value : '';
     if (!isValidEntryName(name)) {
-      showFormError(errEl, 'Masukkan nama berkas yang valid tanpa karakter "/" atau "..".');
+      showFormError(errEl, 'Masukkan nama berkas yang valid tanpa karakter “/” atau “..”.');
+      nameInput?.focus();
       return;
     }
 
@@ -2300,7 +2455,7 @@
         body: { path: fullPath, content },
       });
       closeNewFileModal();
-      showToast(res?.message || `Berkas "${name}" berhasil dibuat.`, 'success');
+      showToast(res?.message || `Berkas “${name}” berhasil dibuat.`, 'success');
       await fetchFiles(state.files.currentPath, false);
     } catch (err) {
       showFormError(errEl, err.message || 'Gagal membuat berkas baru.');
@@ -2321,19 +2476,16 @@
     if (destInput) destInput.value = parentRelPath(entry.path);
     if (errEl) errEl.hidden = true;
 
-    const modal = $('modal-file-rename');
-    if (modal) modal.hidden = false;
+    openModalEl('modal-file-rename', 'input-rename-name');
     if (nameInput) {
       window.setTimeout(() => {
-        nameInput.focus();
         nameInput.select();
-      }, 40);
+      }, 45);
     }
   }
 
   function closeRenameModal() {
-    const modal = $('modal-file-rename');
-    if (modal) modal.hidden = true;
+    closeModalEl('modal-file-rename');
     state.files.renameTarget = null;
   }
 
@@ -2353,11 +2505,13 @@
     const origParent = parentRelPath(target.path);
 
     if (!isValidEntryName(newName)) {
-      showFormError(errEl, 'Masukkan nama baru yang valid tanpa karakter "/" atau "..".');
+      showFormError(errEl, 'Masukkan nama baru yang valid tanpa karakter “/” atau “..”.');
+      nameInput?.focus();
       return;
     }
     if (rawDest.split('/').includes('..')) {
-      showFormError(errEl, 'Folder tujuan tidak boleh mengandung "..".');
+      showFormError(errEl, 'Folder tujuan tidak boleh mengandung “..”.');
+      destInput?.focus();
       return;
     }
 
@@ -2376,7 +2530,7 @@
         body: payload,
       });
       closeRenameModal();
-      showToast(res?.message || `Berhasil diubah menjadi "${newName}".`, 'success');
+      showToast(res?.message || `Berhasil diubah menjadi “${newName}”.`, 'success');
       await fetchFiles(state.files.currentPath, false);
     } catch (err) {
       showFormError(errEl, err.message || 'Gagal mengubah nama atau memindahkan item.');
@@ -2408,13 +2562,11 @@
       });
     }
 
-    const modal = $('modal-file-delete');
-    if (modal) modal.hidden = false;
+    openModalEl('modal-file-delete', 'btn-cancel-file-delete');
   }
 
   function closeFileDeleteModal() {
-    const modal = $('modal-file-delete');
-    if (modal) modal.hidden = true;
+    closeModalEl('modal-file-delete');
     state.files.deleteTargets = [];
   }
 
@@ -2426,7 +2578,7 @@
     const origText = confirmBtn ? confirmBtn.textContent : '';
     if (confirmBtn) {
       confirmBtn.disabled = true;
-      confirmBtn.textContent = 'Menghapus...';
+      confirmBtn.textContent = 'Menghapus…';
     }
 
     try {
@@ -2459,10 +2611,9 @@
   }
 
   function closeFilePreviewModal() {
-    const modal = $('modal-file-preview');
-    if (modal) modal.hidden = true;
+    closeModalEl('modal-file-preview');
     const img = $('img-file-preview');
-    if (img) img.removeAttribute('src');
+    if (img) img.src = BLANK_IMG_DATA_URI;
     state.files.preview = {
       open: false,
       mode: null,
@@ -2478,7 +2629,6 @@
   async function openFilePreviewModal(entry) {
     if (!entry || entry.is_dir) return;
 
-    const modal = $('modal-file-preview');
     const loadingEl = $('file-preview-loading');
     const editorWrap = $('file-editor-wrap');
     const imageWrap = $('file-image-wrap');
@@ -2490,7 +2640,7 @@
     const truncEl = $('file-editor-truncated');
 
     setText('file-preview-title', entry.name || '--');
-    setText('file-preview-meta', `${entry.path} · ${formatBytes(entry.size_bytes)}`);
+    setText('file-preview-meta', `${entry.path} — ${formatBytes(entry.size_bytes)}`);
     if (dlLink) {
       dlLink.href = buildFileDownloadUrl(entry.path, false);
       dlLink.download = entry.name || '';
@@ -2510,7 +2660,7 @@
     };
     updateFileEditorDirtyBadge();
 
-    if (modal) modal.hidden = false;
+    openModalEl('modal-file-preview', 'btn-close-file-preview');
 
     if (entry.is_image) {
       if (loadingEl) loadingEl.hidden = true;
@@ -2550,7 +2700,7 @@
       state.files.preview.dirty = false;
       updateFileEditorDirtyBadge();
 
-      setText('file-preview-meta', `${data?.path || entry.path} · ${formatBytes(sizeBytes)}`);
+      setText('file-preview-meta', `${data?.path || entry.path} — ${formatBytes(sizeBytes)}`);
 
       const editor = $('input-file-editor');
       if (editor) {
@@ -2599,7 +2749,7 @@
     const origText = saveBtn ? saveBtn.textContent : '';
     if (saveBtn) {
       saveBtn.disabled = true;
-      saveBtn.textContent = 'Menyimpan...';
+      saveBtn.textContent = 'Menyimpan…';
     }
 
     try {
@@ -2611,9 +2761,9 @@
       pv.dirty = false;
       updateFileEditorDirtyBadge();
       if (res?.size_bytes !== undefined) {
-        setText('file-preview-meta', `${pv.path} · ${formatBytes(res.size_bytes)}`);
+        setText('file-preview-meta', `${pv.path} — ${formatBytes(res.size_bytes)}`);
       }
-      showToast(res?.message || `Berkas "${pv.name}" berhasil disimpan.`, 'success');
+      showToast(res?.message || `Berkas “${pv.name}” berhasil disimpan.`, 'success');
       fetchFiles(state.files.currentPath, false);
     } catch (err) {
       showFormError(errEl, err.message || 'Gagal menyimpan berkas.');
@@ -2751,7 +2901,7 @@
     disconnectTerminal();
     const myConnId = state.terminal.connId;
     state.terminal.connecting = true;
-    setTerminalStatus('Menghubungkan...', 'status-dot--amber');
+    setTerminalStatus('Menghubungkan…', 'status-dot--amber');
 
     const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${wsProto}//${window.location.host}/api/terminal/ws`;
@@ -2795,7 +2945,7 @@
         if (msg.type === 'output' && typeof msg.data === 'string') {
           appendTerminalOutput(msg.data);
         } else if (msg.type === 'exit') {
-          appendTerminalOutput(`\n[Sesi shell selesai · kode ${msg.code ?? 0}]\n`);
+          appendTerminalOutput(`\n[Sesi shell selesai, kode ${msg.code ?? 0}]\n`);
           state.terminal.connected = false;
           setTerminalStatus('Selesai', 'status-dot--amber');
         }
@@ -2819,7 +2969,7 @@
       state.terminal.ws = null;
       setTerminalStatus('Terputus', 'status-dot--red');
       if (wasConnected) {
-        appendTerminalOutput('\n[Koneksi terminal terputus — klik Reconnect untuk menyambung ulang]\n');
+        appendTerminalOutput('\n[Koneksi terminal terputus — klik Sambung Ulang untuk menyambung kembali]\n');
       }
     });
   }
@@ -2928,7 +3078,7 @@
 
     const backups = Array.isArray(data?.backups) ? data.backups : [];
     if (backups.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="3" class="table-empty">Belum ada arsip backup ditemukan.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="3" class="table-empty">Belum ada arsip backup ditemukan. Klik Backup Sekarang untuk membuat cadangan pertama.</td></tr>';
       return;
     }
 
@@ -2970,7 +3120,7 @@
     const source = $('select-log-source')?.value || 'hermes-webui';
     const lines = parseInt($('select-log-lines')?.value || '100', 10);
     const viewer = $('log-viewer-output');
-    if (viewer) viewer.textContent = `Memuat log ${source}...`;
+    if (viewer) viewer.textContent = `Memuat log ${source}…`;
 
     try {
       const data = await apiRequest(`/api/logs?source=${encodeURIComponent(source)}&lines=${lines}`);
@@ -3054,7 +3204,7 @@
     const origText = btn ? btn.textContent : '';
     if (btn) {
       btn.disabled = true;
-      btn.textContent = 'Memeriksa...';
+      btn.textContent = 'Memeriksa…';
     }
 
     try {
@@ -3089,13 +3239,11 @@
         descEl.textContent = 'Apakah Anda yakin ingin memperbarui binary POCO Panel ke rilis terbaru dari GitHub sekarang?';
       }
     }
-    const modal = $('modal-update');
-    if (modal) modal.hidden = false;
+    openModalEl('modal-update', 'btn-cancel-update');
   }
 
   function closeUpdateModal() {
-    const modal = $('modal-update');
-    if (modal) modal.hidden = true;
+    closeModalEl('modal-update');
   }
 
   async function handleConfirmUpdate() {
@@ -3103,7 +3251,7 @@
     const origText = confirmBtn ? confirmBtn.textContent : '';
     if (confirmBtn) {
       confirmBtn.disabled = true;
-      confirmBtn.textContent = 'Memperbarui...';
+      confirmBtn.textContent = 'Memperbarui…';
     }
 
     try {
@@ -3115,13 +3263,13 @@
       const statusLabel = res?.ok === false ? 'Selesai dengan peringatan' : 'Berhasil';
       showToast(
         res?.restarting
-          ? 'Update berhasil diterapkan — POCO Panel sedang dimulai ulang...'
+          ? 'Update berhasil diterapkan — POCO Panel sedang dimulai ulang…'
           : `Update POCO Panel: ${statusLabel}.`,
         res?.ok === false ? 'warning' : 'success'
       );
       openOutputModal(
         'Update POCO Panel',
-        `${statusLabel} · ${nowTimeLabel()}`,
+        `${statusLabel} — ${nowTimeLabel()}`,
         res?.output || 'Proses pembaruan selesai.'
       );
     } catch (err) {
@@ -3166,17 +3314,15 @@
       bodyEl.textContent = bodyText || '(Tidak ada keluaran)';
       bodyEl.scrollTop = 0;
     }
-    const modal = $('modal-output');
-    if (modal) modal.hidden = false;
+    openModalEl('modal-output', 'btn-close-output-footer');
   }
 
   function closeOutputModal() {
-    const modal = $('modal-output');
-    if (modal) modal.hidden = true;
+    closeModalEl('modal-output');
   }
 
   async function openQuickLogModal(source, title) {
-    openOutputModal(title, `Sumber: ${source} (100 baris terakhir)`, 'Memuat log...');
+    openOutputModal(title, `Sumber: ${source} (100 baris terakhir)`, 'Memuat log…');
     try {
       const data = await apiRequest(`/api/logs?source=${encodeURIComponent(source)}&lines=100`);
       const list = Array.isArray(data?.lines) ? data.lines : [];
@@ -3196,7 +3342,7 @@
     const origText = triggerBtn ? triggerBtn.textContent : '';
     if (triggerBtn) {
       triggerBtn.disabled = true;
-      triggerBtn.textContent = 'Memproses...';
+      triggerBtn.textContent = 'Memproses…';
     }
 
     try {
@@ -3207,7 +3353,7 @@
       const ts = res?.timestamp ? formatTimestamp(res.timestamp) : nowTimeLabel();
       const statusLabel = res?.ok === false ? 'Selesai dengan peringatan' : 'Berhasil';
       showToast(`${title}: ${statusLabel}.`, res?.ok === false ? 'warning' : 'success');
-      openOutputModal(title, `${statusLabel} · ${ts}`, res?.output || 'Perintah selesai dijalankan.');
+      openOutputModal(title, `${statusLabel} — ${ts}`, res?.output || 'Perintah selesai dijalankan.');
 
       if (action === 'backup-now') {
         await fetchBackups();
@@ -3228,13 +3374,11 @@
      Reboot Confirmation Modal
      ------------------------------------------------------------------------ */
   function openRebootModal() {
-    const modal = $('modal-reboot');
-    if (modal) modal.hidden = false;
+    openModalEl('modal-reboot', 'btn-cancel-reboot');
   }
 
   function closeRebootModal() {
-    const modal = $('modal-reboot');
-    if (modal) modal.hidden = true;
+    closeModalEl('modal-reboot');
   }
 
   async function handleConfirmReboot() {
@@ -3268,6 +3412,75 @@
     document.querySelectorAll('[data-view]').forEach((btn) => {
       btn.addEventListener('click', () => switchView(btn.dataset.view));
     });
+
+    // WAI-ARIA keyboard navigation for tablists (Arrow keys, Home, End)
+    document.querySelectorAll('[role="tablist"]').forEach((tablist) => {
+      const isVertical = tablist.getAttribute('aria-orientation') === 'vertical';
+      tablist.addEventListener('keydown', (e) => {
+        const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+        const idx = tabs.indexOf(document.activeElement);
+        if (idx === -1 || tabs.length === 0) return;
+
+        let nextIdx = null;
+        if ((isVertical && e.key === 'ArrowDown') || (!isVertical && e.key === 'ArrowRight')) {
+          nextIdx = (idx + 1) % tabs.length;
+        } else if ((isVertical && e.key === 'ArrowUp') || (!isVertical && e.key === 'ArrowLeft')) {
+          nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        } else if (e.key === 'Home') {
+          nextIdx = 0;
+        } else if (e.key === 'End') {
+          nextIdx = tabs.length - 1;
+        }
+
+        if (nextIdx !== null) {
+          e.preventDefault();
+          const nextTab = tabs[nextIdx];
+          if (nextTab.dataset.view) {
+            switchView(nextTab.dataset.view);
+          }
+          nextTab.focus();
+        }
+      });
+    });
+
+    // Sync view on browser hash back/forward
+    window.addEventListener('hashchange', () => {
+      const hashView = window.location.hash.replace(/^#/, '');
+      if (VALID_VIEWS.has(hashView) && hashView !== state.activeView) {
+        switchView(hashView, false);
+      }
+    });
+
+    // WAI-ARIA keyboard navigation for Ki-Profile radiogroup
+    const profileGroup = document.querySelector('[role="radiogroup"]');
+    if (profileGroup) {
+      profileGroup.addEventListener('keydown', (e) => {
+        const radios = Array.from(profileGroup.querySelectorAll('[role="radio"]'));
+        const idx = radios.indexOf(document.activeElement);
+        if (idx === -1 || radios.length === 0) return;
+
+        let nextIdx = null;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+          nextIdx = (idx + 1) % radios.length;
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+          nextIdx = (idx - 1 + radios.length) % radios.length;
+        } else if (e.key === 'Home') {
+          nextIdx = 0;
+        } else if (e.key === 'End') {
+          nextIdx = radios.length - 1;
+        }
+
+        if (nextIdx !== null) {
+          e.preventDefault();
+          const nextRadio = radios[nextIdx];
+          const profileNum = parseInt(nextRadio.dataset.profile || '', 10);
+          nextRadio.focus();
+          if (!Number.isNaN(profileNum)) {
+            setKiProfile(profileNum);
+          }
+        }
+      });
+    }
 
     // Manual refresh buttons
     $('btn-refresh-overview')?.addEventListener('click', () => {
@@ -3505,7 +3718,13 @@
       if (resizeTimer) window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(sendTerminalResize, 180);
     });
-    window.addEventListener('beforeunload', disconnectTerminal);
+    window.addEventListener('beforeunload', (e) => {
+      disconnectTerminal();
+      if (state.caddyfileDirty || state.files.preview.dirty) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
 
     // Backup, Logs, Update & Maintenance
     $('btn-backup-now')?.addEventListener('click', (e) =>
@@ -3555,8 +3774,9 @@
       if (e.target === e.currentTarget) closeRebootModal();
     });
 
-    // Global keyboard shortcuts (Escape closes non-auth modals, Ctrl+S saves text editor)
+    // Global keyboard shortcuts (Tab trap in modals, Escape closes non-auth modals, Ctrl+S saves text editor)
     document.addEventListener('keydown', (e) => {
+      handleModalFocusTrap(e);
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         if (state.files.preview.open && state.files.preview.mode === 'text' && !state.files.preview.truncated) {
           e.preventDefault();
