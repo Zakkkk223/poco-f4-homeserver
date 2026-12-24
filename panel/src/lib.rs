@@ -1,16 +1,20 @@
 pub mod drivers;
 pub mod models;
 
+use std::collections::HashMap;
+use std::io::Read;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use subtle::ConstantTimeEq;
+use url::Url;
 
 use crate::drivers::{
     build_driver, detect_mode, load_links, load_power_config, save_links, save_power_config,
@@ -31,15 +35,202 @@ const EMBED_APP_JS: &[u8] = include_bytes!("../static/app.js");
 const EMBED_MANIFEST_JSON: &[u8] = include_bytes!("../static/manifest.json");
 const EMBED_ICON_SVG: &[u8] = include_bytes!("../static/icon.svg");
 
+const SESSION_TTL_SECS: u64 = 604_800; // 7 days
+const MAX_ACTIVE_SESSIONS: usize = 64;
+const LOGIN_WINDOW_SECS: u64 = 900; // 15 minutes
+const LOGIN_MAX_ATTEMPTS: usize = 10;
+
+const PANEL_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'";
+
 #[derive(Clone)]
 pub struct AppState {
     pub driver: Arc<dyn SystemDriver>,
+    sessions: Arc<Mutex<HashMap<String, Instant>>>,
+    login_failures: Arc<Mutex<HashMap<String, Vec<Instant>>>>,
 }
 
 impl AppState {
     pub fn new(driver: Arc<dyn SystemDriver>) -> Self {
-        Self { driver }
+        Self {
+            driver,
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_failures: Arc::new(Mutex::new(HashMap::new())),
+        }
     }
+
+    fn create_session(&self) -> String {
+        let token = generate_session_token();
+        let now = Instant::now();
+        let ttl = Duration::from_secs(SESSION_TTL_SECS);
+        if let Ok(mut map) = self.sessions.lock() {
+            map.retain(|_, created| now.duration_since(*created) < ttl);
+            if map.len() >= MAX_ACTIVE_SESSIONS {
+                if let Some(oldest_key) = map
+                    .iter()
+                    .min_by_key(|(_, created)| *created)
+                    .map(|(k, _)| k.clone())
+                {
+                    map.remove(&oldest_key);
+                }
+            }
+            map.insert(token.clone(), now);
+        }
+        token
+    }
+
+    fn verify_session(&self, candidate: &str) -> bool {
+        if candidate.len() != 64 || !candidate.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        let now = Instant::now();
+        let ttl = Duration::from_secs(SESSION_TTL_SECS);
+        if let Ok(mut map) = self.sessions.lock() {
+            map.retain(|_, created| now.duration_since(*created) < ttl);
+            return map.keys().any(|stored| ct_eq_str(stored, candidate));
+        }
+        false
+    }
+
+    fn revoke_session(&self, candidate: &str) {
+        if let Ok(mut map) = self.sessions.lock() {
+            map.retain(|stored, _| !ct_eq_str(stored, candidate));
+        }
+    }
+
+    fn is_rate_limited(&self, client_key: &str) -> bool {
+        let now = Instant::now();
+        let window = Duration::from_secs(LOGIN_WINDOW_SECS);
+        if let Ok(mut map) = self.login_failures.lock() {
+            if let Some(attempts) = map.get_mut(client_key) {
+                attempts.retain(|ts| now.duration_since(*ts) < window);
+                return attempts.len() >= LOGIN_MAX_ATTEMPTS;
+            }
+        }
+        false
+    }
+
+    fn record_login_failure(&self, client_key: &str) {
+        let now = Instant::now();
+        let window = Duration::from_secs(LOGIN_WINDOW_SECS);
+        if let Ok(mut map) = self.login_failures.lock() {
+            if map.len() > 256 {
+                map.retain(|_, v| {
+                    v.retain(|ts| now.duration_since(*ts) < window);
+                    !v.is_empty()
+                });
+            }
+            let entry = map.entry(client_key.to_string()).or_default();
+            entry.retain(|ts| now.duration_since(*ts) < window);
+            entry.push(now);
+        }
+    }
+
+    fn clear_login_failures(&self, client_key: &str) {
+        if let Ok(mut map) = self.login_failures.lock() {
+            map.remove(client_key);
+        }
+    }
+}
+
+fn generate_session_token() -> String {
+    let mut buf = [0u8; 32];
+    let mut filled = false;
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        if f.read_exact(&mut buf).is_ok() {
+            filled = true;
+        }
+    }
+    if !filled {
+        // Portable fallback using OS-seeded RandomState (for non-Unix test hosts)
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        for chunk in buf.chunks_mut(8) {
+            let mut h = RandomState::new().build_hasher();
+            h.write_u64(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0),
+            );
+            let val = h.finish().to_le_bytes();
+            chunk.copy_from_slice(&val[..chunk.len()]);
+        }
+    }
+    let mut hex = String::with_capacity(64);
+    for b in buf {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+fn client_ip_key(headers: &HeaderMap) -> String {
+    if let Some(ip) = headers
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return ip.to_string();
+    }
+    if let Some(xff) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return xff.to_string();
+    }
+    "local".to_string()
+}
+
+fn request_is_https(headers: &HeaderMap) -> bool {
+    if headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.eq_ignore_ascii_case("https"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    headers
+        .get("cf-visitor")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.contains("\"https\""))
+        .unwrap_or(false)
+}
+
+fn csrf_check_passed(method: &Method, headers: &HeaderMap) -> bool {
+    if matches!(method, &Method::GET | &Method::HEAD | &Method::OPTIONS) {
+        return true;
+    }
+    // 1. Fetch Metadata check: reject both cross-site and same-site (sibling subdomains)
+    if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        let val = sfs.trim().to_ascii_lowercase();
+        return val == "same-origin" || val == "none";
+    }
+    // 2. Origin header fallback when Sec-Fetch-Site is absent
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        let Ok(parsed) = Url::parse(origin.trim()) else {
+            return false;
+        };
+        let Some(origin_host) = parsed.host_str() else {
+            return false;
+        };
+        let origin_authority = match parsed.port() {
+            Some(p) => format!("{origin_host}:{p}"),
+            None => origin_host.to_string(),
+        };
+        let expected_host = headers
+            .get("x-forwarded-host")
+            .or_else(|| headers.get(header::HOST))
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .unwrap_or("");
+        return !expected_host.is_empty() && origin_authority.eq_ignore_ascii_case(expected_host);
+    }
+    true
 }
 
 fn configured_password() -> String {
@@ -66,18 +257,18 @@ fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     None
 }
 
-fn is_authenticated(headers: &HeaderMap) -> bool {
+fn is_authenticated(state: &AppState, headers: &HeaderMap) -> bool {
     let expected = configured_password();
     if expected.is_empty() {
         return true;
     }
     if let Some(tok) = headers.get("X-Panel-Token").and_then(|v| v.to_str().ok()) {
-        if !tok.is_empty() && ct_eq_str(tok, &expected) {
+        if !tok.is_empty() && (ct_eq_str(tok, &expected) || state.verify_session(tok)) {
             return true;
         }
     }
     if let Some(cookie_tok) = extract_cookie(headers, AUTH_COOKIE_NAME) {
-        if !cookie_tok.is_empty() && ct_eq_str(&cookie_tok, &expected) {
+        if !cookie_tok.is_empty() && state.verify_session(&cookie_tok) {
             return true;
         }
     }
@@ -99,8 +290,23 @@ fn driver_error_to_response(err: DriverError) -> Response {
 
 async fn security_headers_middleware(req: Request, next: Next) -> Response {
     let is_api = req.uri().path().starts_with("/api/");
+    let is_https = request_is_https(req.headers());
+    if is_api && !csrf_check_passed(req.method(), req.headers()) {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "Permintaan lintas-origin ditolak (CSRF protection).",
+        );
+    }
     let mut res = next.run(req).await;
     let headers = res.headers_mut();
+    headers
+        .entry("content-security-policy")
+        .or_insert(HeaderValue::from_static(PANEL_CSP));
+    headers
+        .entry("permissions-policy")
+        .or_insert(HeaderValue::from_static(
+            "camera=(), microphone=(), geolocation=()",
+        ));
     headers
         .entry("x-content-type-options")
         .or_insert(HeaderValue::from_static("nosniff"));
@@ -110,6 +316,13 @@ async fn security_headers_middleware(req: Request, next: Next) -> Response {
     headers
         .entry("referrer-policy")
         .or_insert(HeaderValue::from_static("no-referrer"));
+    if is_https {
+        headers
+            .entry("strict-transport-security")
+            .or_insert(HeaderValue::from_static(
+                "max-age=31536000; includeSubDomains",
+            ));
+    }
     if is_api {
         headers
             .entry(header::CACHE_CONTROL)
@@ -118,8 +331,12 @@ async fn security_headers_middleware(req: Request, next: Next) -> Response {
     res
 }
 
-async fn require_auth_middleware(req: Request, next: Next) -> Response {
-    if !is_authenticated(req.headers()) {
+async fn require_auth_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if !is_authenticated(&state, req.headers()) {
         return json_error(StatusCode::UNAUTHORIZED, "Autentikasi diperlukan.");
     }
     next.run(req).await
@@ -137,15 +354,22 @@ async fn api_health() -> Json<HealthResponse> {
     })
 }
 
-async fn api_auth_status(headers: HeaderMap) -> Json<AuthStatusResponse> {
+async fn api_auth_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Json<AuthStatusResponse> {
     let auth_required = !configured_password().is_empty();
     Json(AuthStatusResponse {
         auth_required,
-        authenticated: is_authenticated(&headers),
+        authenticated: is_authenticated(&state, &headers),
     })
 }
 
-async fn api_auth_login(headers: HeaderMap, Json(payload): Json<LoginRequest>) -> Response {
+async fn api_auth_login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<LoginRequest>,
+) -> Response {
     let expected = configured_password();
     if expected.is_empty() {
         return Json(AuthActionResponse {
@@ -154,20 +378,27 @@ async fn api_auth_login(headers: HeaderMap, Json(payload): Json<LoginRequest>) -
         })
         .into_response();
     }
+
+    let ip_key = client_ip_key(&headers);
+    if state.is_rate_limited(&ip_key) {
+        return json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Terlalu banyak percobaan login gagal. Coba lagi nanti.",
+        );
+    }
+
     if !ct_eq_str(&payload.password, &expected) {
+        state.record_login_failure(&ip_key);
         return json_error(StatusCode::UNAUTHORIZED, "Password tidak valid.");
     }
 
-    let is_https = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.eq_ignore_ascii_case("https"))
-        .unwrap_or(false);
+    state.clear_login_failures(&ip_key);
+    let session_token = state.create_session();
 
     let mut cookie = format!(
-        "{AUTH_COOKIE_NAME}={expected}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800"
+        "{AUTH_COOKIE_NAME}={session_token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_TTL_SECS}"
     );
-    if is_https {
+    if request_is_https(&headers) {
         cookie.push_str("; Secure");
     }
 
@@ -182,8 +413,15 @@ async fn api_auth_login(headers: HeaderMap, Json(payload): Json<LoginRequest>) -
     res
 }
 
-async fn api_auth_logout() -> Response {
-    let clear_cookie = format!("{AUTH_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
+async fn api_auth_logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(cookie_tok) = extract_cookie(&headers, AUTH_COOKIE_NAME) {
+        state.revoke_session(&cookie_tok);
+    }
+    let mut clear_cookie =
+        format!("{AUTH_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
+    if request_is_https(&headers) {
+        clear_cookie.push_str("; Secure");
+    }
     let mut res = Json(AuthActionResponse {
         ok: true,
         authenticated: configured_password().is_empty(),
@@ -517,7 +755,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/backups", get(api_backups))
         .route("/api/actions/{action}", post(api_run_action))
         .route("/api/links", get(api_get_links).post(api_post_links))
-        .route_layer(middleware::from_fn(require_auth_middleware));
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_auth_middleware,
+        ));
 
     Router::new()
         .route("/api/health", get(api_health))
