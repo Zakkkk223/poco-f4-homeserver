@@ -10,7 +10,7 @@ Panduan ini adalah lanjutan langsung setelah Anda selesai melakukan flashing **L
 | **Linux & Jaringan (`Droidspaces`)** | **Ubuntu 24.04 LTS ARM64 (`systemd` PID 1)**, `Run at Boot`, **OpenSSH Key-Only** (port `2222`), zona waktu WIB, **Tailscale Serve HTTPS** (`443`, `7443`, `8443`, `9443` + opsional `5443`, `3443`, `8243`, `8043`) | 100% setara VPS/Mini PC, aman diakses dari 4G/5G di luar rumah tanpa buka port router. |
 | **Docker, AI Ecosystem & Homelab** | `iptables-legacy` (wajib kernel 4.19), **Docker Log Rotation** (`10MB x 3`), **Auto-Prune Mingguan**, **`9Router`** + **`Uptime Kuma`** (`ai-net`), plus profile opsional **`hosting`** (`Caddy` + `Cloudflare Tunnel`), **`automation`** (`n8n`), & **`homelab`** (`AdGuard Home`, `Vaultwarden`, `Stirling PDF`) | Storage UFS tidak penuh oleh log/image lama, serta layanan AI & homelab aktif modular sesuai kebutuhan RAM. |
 | **AI Agent & WebUI** | **Hermes Agent (`hermes-gateway`)** + **`Hermes WebUI` ala Antigravity** (3-panel, riwayat chat bisa diklik kembali, penjelajah workspace & terminal) via `systemd` | Pengalaman kontrol agent seperti Antigravity di browser HP utama (PWA *Add to Home Screen*) & laptop. |
-| **Web Control Panel (`POCO Panel v2`)** | **POCO Panel v2** (**Rust / Axum single binary** ~6–12 MB RAM + Embedded PWA di `127.0.0.1:7777`, HTTPS Tailscale `:7443`): **Grafik 24 Jam**, **Web Terminal PTY**, **Tab Hosting (`Caddyfile`)**, & **Auto-Update GitHub** | Pantau tren CPU/RAM/ZRAM/suhu 24 jam, kontrol *Bypass Charging* & `Ki-Profile`, kelola systemd/Docker/Hosting, terminal langsung, dan backup dari browser HP/PC. |
+| **Web Control Panel (`POCO Panel v2.1`)** | **POCO Panel v2.1** (**Rust / Axum single binary** ~6–12 MB RAM + Embedded PWA di `127.0.0.1:7777`, HTTPS Tailscale `:7443`): **Grafik 24 Jam**, **Tab Berkas (File Manager bawaan)**, **Web Terminal PTY**, **Tab Hosting (`Caddyfile`)**, & **Auto-Update GitHub** | Pantau tren CPU/RAM/ZRAM/suhu 24 jam, kontrol *Bypass Charging* & `Ki-Profile`, kelola systemd/Docker/Hosting, jelajahi & unggah berkas tanpa container FileBrowser terpisah, terminal langsung, dan backup dari browser HP/PC. |
 | **Maintenance Otomatis** | **Watchdog Suhu & Mati Lampu -> Alert Telegram** (tiap 10 menit) + **Backup Harian SQLite (`9Router`, `Vaultwarden`, `n8n`), `AdGuard Home`, & `~/.hermes`** via `rclone` (retensi 7 hari) | Langsung tahu jika HP kepanasan/mati listrik, dan seluruh memori agent, kredensial, serta database aman dari kerusakan storage. |
 
 ---
@@ -375,9 +375,9 @@ sudo systemctl status hermes-webui
 
 ---
 
-## Tahap 5B: Pasang `POCO Panel v2` (Rust / Axum Web Control Center di `127.0.0.1:7777`)
+## Tahap 5B: Pasang `POCO Panel v2.1` (Rust / Axum Web Control Center di `127.0.0.1:7777`)
 
-**POCO Panel v2** adalah panel kontrol web super ringan berbasis **Rust (`Axum`) single binary (~6–12 MB RAM)** dengan frontend PWA tertanam langsung (6 tab responsif desktop & mobile): **Ringkasan + Grafik Historis 24 Jam (SVG)**, **Daya & Kernel (`Ki-Kernel`)**, **Layanan (`systemd` & Docker)**, **Tab Hosting (Editor `Caddyfile` & Cloudflare Tunnel)**, **Web Terminal Interaktif (WebSocket PTY)**, serta **Sistem (Backup, Live Log, & Auto-Update Binary dari GitHub)**. Lihat detail lengkap di [panel/README.md](../panel/README.md).
+**POCO Panel v2.1** adalah panel kontrol web super ringan berbasis **Rust (`Axum`) single binary (~6–12 MB RAM)** dengan frontend PWA tertanam langsung (7 tab responsif desktop & mobile): **Ringkasan + Grafik Historis 24 Jam (SVG)**, **Daya & Kernel (`Ki-Kernel`)**, **Layanan (`systemd` & Docker)**, **Tab Hosting (Editor `Caddyfile` & Cloudflare Tunnel)**, **Tab Berkas (File Manager bawaan tanpa container Docker FileBrowser terpisah)**, **Web Terminal Interaktif (WebSocket PTY)**, serta **Sistem (Backup, Live Log, & Auto-Update Binary dari GitHub)**. Lihat detail lengkap di [panel/README.md](../panel/README.md).
 
 1. **Siapkan binary `aarch64` di POCO F4 (pilih salah satu):**
    - **Cara Paling Cepat (Tanpa Install Rust di HP):** Unduh artefak `poco-panel-linux-aarch64` dari tab **GitHub Actions** repositori Anda, lalu simpan sebagai `~/poco-f4-homeserver/panel/poco-panel` (`chmod +x`).
@@ -591,6 +591,6 @@ hermes doctor
 
 **Tes Lapangan Wajib:**
 - [ ] **Tes Riwayat Chat:** Buat 2 sesi berbeda di **Hermes WebUI**, klik kembali sesi pertama -> riwayat muncul utuh dan bisa dilanjutkan.
-- [ ] **Tes POCO Panel v2:** Buka `https://poco-server.<tailnet>.ts.net:7443` -> pastikan telemetri & **Grafik 24 Jam** tampil, sakelar *Bypass Charging* & `Ki-Profile` merespons, Tab **Hosting** memuat `Caddyfile`, dan Tab **Terminal** tersambung via WebSocket.
+- [ ] **Tes POCO Panel v2.1:** Buka `https://poco-server.<tailnet>.ts.net:7443` -> pastikan telemetri & **Grafik 24 Jam** tampil, sakelar *Bypass Charging* & `Ki-Profile` merespons, Tab **Hosting** memuat `Caddyfile`, Tab **Berkas** menampilkan direktori & unggah berkas bekerja, dan Tab **Terminal** tersambung via WebSocket.
 - [ ] **Tes Luar Wi-Fi (4G/5G):** Matikan Wi-Fi di HP utama, nyalakan Tailscale, buka `https://poco-server.<tailnet>.ts.net` -> kirim pesan ke Hermes Agent.
 - [ ] **Tes Cold Reboot:** Reboot POCO F4, biarkan layar mati 2 menit tanpa disentuh -> pastikan WebUI, POCO Panel, 9Router, ZRAM, dan Bypass Charging semuanya otomatis aktif kembali!

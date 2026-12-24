@@ -1,23 +1,24 @@
 [package]
 name = "poco-panel"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 description = "Lightweight self-hosted Rust (Axum) Web Control Center for POCO F4 (munch) Home Server"
 
 [dependencies]
-axum = { version = "0.8", features = ["ws"] }
+axum = { version = "0.8", features = ["ws", "multipart"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+futures-core = "0.3"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2"
 sysinfo = "0.33"
+tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 url = "2"
 
 [dev-dependencies]
 http-body-util = "0.1"
-tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 
 [profile.release]

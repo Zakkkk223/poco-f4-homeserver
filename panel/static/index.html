@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>POCO Panel — F4 Home Server</title>
-  <meta name="description" content="Panel kontrol ringan untuk POCO F4 munch Android Home Server dengan Ki-Kernel, Droidspaces Ubuntu 24.04, Docker, Hermes Agent, Hosting Caddy/Cloudflare, dan Terminal Web.">
+  <meta name="description" content="Panel kontrol ringan untuk POCO F4 munch Android Home Server dengan Ki-Kernel, Droidspaces Ubuntu 24.04, Docker, Hermes Agent, Hosting Caddy/Cloudflare, Manajer Berkas, dan Terminal Web.">
   <meta name="theme-color" content="#111315">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -62,6 +62,13 @@
             <path d="M12 3a14.5 14.5 0 0 1 0 18a14.5 14.5 0 0 1 0-18z"></path>
           </svg>
           <span>Hosting &amp; Tunnel</span>
+        </button>
+
+        <button type="button" id="nav-files" class="nav-item" data-view="files" role="tab" aria-selected="false" aria-controls="view-files">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+          </svg>
+          <span>Berkas</span>
         </button>
 
         <button type="button" id="nav-terminal" class="nav-item" data-view="terminal" role="tab" aria-selected="false" aria-controls="view-terminal">
@@ -835,7 +842,164 @@
         </section>
 
         <!-- ==============================================================
-             VIEW 5: TERMINAL (#view-terminal)
+             VIEW 5: BERKAS / FILE MANAGER (#view-files)
+             ============================================================== -->
+        <section id="view-files" class="view-section" role="tabpanel" aria-labelledby="nav-files">
+          <header class="page-header">
+            <div class="page-title-group">
+              <h2 class="page-title">Manajer Berkas</h2>
+              <p class="page-subtitle">Jelajahi, unggah, sunting, dan kelola berkas server langsung dari browser tanpa container tambahan.</p>
+            </div>
+            <div class="header-actions">
+              <input type="file" id="input-files-upload" multiple hidden>
+              <button type="button" id="btn-files-upload" class="btn btn--sm btn--primary">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="17 8 12 3 7 8"></polyline>
+                  <line x1="12" y1="3" x2="12" y2="15"></line>
+                </svg>
+                <span>Unggah Berkas</span>
+              </button>
+              <button type="button" id="btn-files-mkdir" class="btn btn--sm">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                  <line x1="12" y1="11" x2="12" y2="17"></line>
+                  <line x1="9" y1="14" x2="15" y2="14"></line>
+                </svg>
+                <span>Folder Baru</span>
+              </button>
+              <button type="button" id="btn-files-newfile" class="btn btn--sm">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                  <polyline points="14 2 14 8 20 8"></polyline>
+                  <line x1="12" y1="12" x2="12" y2="18"></line>
+                  <line x1="9" y1="15" x2="15" y2="15"></line>
+                </svg>
+                <span>Berkas Baru</span>
+              </button>
+              <button type="button" id="btn-files-refresh" class="btn btn--sm">Muat Ulang</button>
+            </div>
+          </header>
+
+          <!-- Main File Explorer Panel with Full Drag & Drop Zone -->
+          <div id="files-dropzone" class="panel files-panel" aria-label="Penjelajah Berkas">
+            <!-- Drag & Drop Overlay -->
+            <div id="files-drop-overlay" class="files-drop-overlay" hidden aria-hidden="true">
+              <div class="files-drop-overlay-card">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="17 8 12 3 7 8"></polyline>
+                  <line x1="12" y1="3" x2="12" y2="15"></line>
+                </svg>
+                <div class="files-drop-title">Lepaskan berkas untuk mengunggah ke <span id="files-drop-target-label" class="mono">Home</span></div>
+                <div class="files-drop-sub">Mendukung banyak berkas sekaligus (timpa otomatis jika nama sama)</div>
+              </div>
+            </div>
+
+            <!-- Breadcrumb & Navigation Bar -->
+            <div class="files-nav-bar">
+              <button type="button" id="btn-files-up" class="btn btn--xs" title="Naik ke folder induk" disabled>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="15 18 9 12 15 6"></polyline>
+                </svg>
+                <span>Naik (..)</span>
+              </button>
+              <nav id="files-breadcrumbs" class="files-breadcrumbs mono" aria-label="Jalur Direktori"></nav>
+            </div>
+
+            <!-- Quick Directory Chips -->
+            <div class="files-quick-chips" aria-label="Pintasan Direktori">
+              <span class="terminal-chips-label">Pintasan:</span>
+              <button type="button" class="cmd-chip files-chip" data-path="">Home</button>
+              <button type="button" class="cmd-chip files-chip mono" data-path="stacks">stacks</button>
+              <button type="button" class="cmd-chip files-chip mono" data-path="backups">backups</button>
+              <button type="button" class="cmd-chip files-chip mono" data-path="scripts">scripts</button>
+            </div>
+
+            <!-- Live Upload Progress Bar -->
+            <div id="files-upload-progress" class="files-upload-progress" hidden aria-live="polite">
+              <div class="files-upload-head">
+                <div class="files-upload-info">
+                  <span id="files-upload-name" class="files-upload-name mono">Mengunggah...</span>
+                  <span id="files-upload-stats" class="files-upload-stats mono">0 B / 0 B</span>
+                </div>
+                <div class="files-upload-right">
+                  <span id="files-upload-pct" class="badge badge--blue mono">0%</span>
+                  <button type="button" id="btn-files-upload-cancel" class="btn btn--xs btn--ghost">Batal</button>
+                </div>
+              </div>
+              <div class="progress-track" aria-hidden="true">
+                <div id="files-upload-bar" class="progress-fill"></div>
+              </div>
+            </div>
+
+            <!-- Search, Sort, Batch Delete & Summary Toolbar -->
+            <div class="files-toolbar">
+              <div class="files-toolbar-left">
+                <div class="files-search-wrap">
+                  <svg class="files-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                  </svg>
+                  <label for="input-files-search" class="sr-only">Cari berkas</label>
+                  <input type="search" id="input-files-search" class="form-input files-search-input" placeholder="Cari berkas..." autocomplete="off">
+                </div>
+
+                <label for="select-files-sort" class="sr-only">Urutkan berkas</label>
+                <select id="select-files-sort" class="form-select files-sort-select" aria-label="Urutkan berkas">
+                  <option value="name_asc" selected>Nama (A–Z)</option>
+                  <option value="name_desc">Nama (Z–A)</option>
+                  <option value="size_desc">Ukuran (Terbesar)</option>
+                  <option value="size_asc">Ukuran (Terkecil)</option>
+                  <option value="modified_desc">Terbaru</option>
+                  <option value="modified_asc">Terlama</option>
+                </select>
+              </div>
+
+              <div class="files-toolbar-right">
+                <label class="files-mobile-select-all">
+                  <input type="checkbox" id="checkbox-files-all-mobile" class="files-checkbox">
+                  <span>Pilih semua</span>
+                </label>
+                <button type="button" id="btn-files-delete-selected" class="btn btn--xs btn--danger" hidden>Hapus Terpilih (0)</button>
+                <span id="files-stats-badge" class="badge mono">0 folder · 0 berkas</span>
+              </div>
+            </div>
+
+            <!-- File & Folder Listing -->
+            <div class="panel-body panel-body--flush">
+              <div class="data-table-wrap">
+                <table id="files-table" class="data-table files-table" aria-label="Daftar Berkas dan Folder">
+                  <thead>
+                    <tr>
+                      <th class="col-check">
+                        <input type="checkbox" id="checkbox-files-all" class="files-checkbox" aria-label="Pilih semua berkas">
+                      </th>
+                      <th>Nama</th>
+                      <th>Ukuran</th>
+                      <th>Diubah</th>
+                      <th class="col-actions">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody id="files-tbody">
+                    <tr>
+                      <td colspan="5" class="table-empty">Memuat daftar berkas...</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Compact Footer Hint -->
+            <div class="files-footer-bar">
+              <span id="files-drop-hint" class="form-hint">Seret &amp; lepaskan berkas ke area ini untuk mengunggah langsung.</span>
+              <span id="files-max-upload-hint" class="form-hint mono">Maks. unggah: 100 MB</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==============================================================
+             VIEW 6: TERMINAL (#view-terminal)
              ============================================================== -->
         <section id="view-terminal" class="view-section" role="tabpanel" aria-labelledby="nav-terminal">
           <header class="page-header">
@@ -1070,7 +1234,7 @@
       </div>
     </main>
 
-    <!-- Mobile Fixed Bottom Tab Bar (< 820px) — 6 Compact Tabs -->
+    <!-- Mobile Fixed Bottom Tab Bar (< 820px) — 7 Compact Tabs -->
     <nav class="mobile-bottom-nav" role="tablist" aria-label="Navigasi Mobile">
       <button type="button" id="tab-overview" class="mobile-tab is-active" data-view="overview" role="tab" aria-selected="true" aria-controls="view-overview">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1106,6 +1270,13 @@
           <path d="M12 3a14.5 14.5 0 0 1 0 18a14.5 14.5 0 0 1 0-18z"></path>
         </svg>
         <span>Hosting</span>
+      </button>
+
+      <button type="button" id="tab-files" class="mobile-tab" data-view="files" role="tab" aria-selected="false" aria-controls="view-files">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+        </svg>
+        <span>Berkas</span>
       </button>
 
       <button type="button" id="tab-terminal" class="mobile-tab" data-view="terminal" role="tab" aria-selected="false" aria-controls="view-terminal">
@@ -1218,6 +1389,173 @@
       <div class="modal-footer">
         <button type="button" id="btn-cancel-reboot" class="btn btn--sm">Batal</button>
         <button type="button" id="btn-confirm-reboot" class="btn btn--sm btn--danger-solid">Ya, Reboot Sekarang</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       MODAL: FILE MANAGER — FOLDER BARU
+       ==================================================================== -->
+  <div id="modal-file-mkdir" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-mkdir-title" hidden>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="modal-mkdir-title" class="modal-title">Folder Baru</h3>
+        <button type="button" id="btn-close-mkdir" class="btn btn--xs btn--ghost" aria-label="Tutup">✕</button>
+      </div>
+      <form id="form-file-mkdir" novalidate>
+        <div class="modal-body">
+          <p class="modal-sub-info">Lokasi: <code id="mkdir-parent-label" class="mono">Home</code></p>
+          <div class="form-field">
+            <label for="input-mkdir-name" class="form-label">Nama Folder</label>
+            <input type="text" id="input-mkdir-name" class="form-input mono" autocomplete="off" placeholder="contoh: proyek-baru" required>
+          </div>
+          <div id="mkdir-error-msg" class="form-error-msg" hidden></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btn-cancel-mkdir" class="btn btn--sm">Batal</button>
+          <button type="submit" id="btn-submit-mkdir" class="btn btn--sm btn--primary">Buat Folder</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       MODAL: FILE MANAGER — BERKAS BARU
+       ==================================================================== -->
+  <div id="modal-file-new" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-newfile-title" hidden>
+    <div class="modal-dialog modal-dialog--wide">
+      <div class="modal-header">
+        <h3 id="modal-newfile-title" class="modal-title">Berkas Teks Baru</h3>
+        <button type="button" id="btn-close-newfile" class="btn btn--xs btn--ghost" aria-label="Tutup">✕</button>
+      </div>
+      <form id="form-file-new" novalidate>
+        <div class="modal-body">
+          <p class="modal-sub-info">Lokasi: <code id="newfile-parent-label" class="mono">Home</code></p>
+          <div class="form-field">
+            <label for="input-newfile-name" class="form-label">Nama Berkas</label>
+            <input type="text" id="input-newfile-name" class="form-input mono" autocomplete="off" placeholder="contoh: catatan.txt atau docker-compose.override.yml" required>
+          </div>
+          <div class="form-field modal-field-gap">
+            <label for="input-newfile-content" class="form-label">
+              <span>Isi Awal</span>
+              <span class="form-hint">Opsional</span>
+            </label>
+            <textarea id="input-newfile-content" class="code-editor file-new-textarea mono" rows="7" spellcheck="false" placeholder="Tulis isi berkas teks di sini..."></textarea>
+          </div>
+          <div id="newfile-error-msg" class="form-error-msg" hidden></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btn-cancel-newfile" class="btn btn--sm">Batal</button>
+          <button type="submit" id="btn-submit-newfile" class="btn btn--sm btn--primary">Buat Berkas</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       MODAL: FILE MANAGER — UBAH NAMA / PINDAH
+       ==================================================================== -->
+  <div id="modal-file-rename" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-rename-title" hidden>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="modal-rename-title" class="modal-title">Ubah Nama / Pindah</h3>
+        <button type="button" id="btn-close-rename" class="btn btn--xs btn--ghost" aria-label="Tutup">✕</button>
+      </div>
+      <form id="form-file-rename" novalidate>
+        <div class="modal-body">
+          <p class="modal-sub-info">Sumber: <code id="rename-source-path" class="mono">--</code></p>
+          <div class="form-field">
+            <label for="input-rename-name" class="form-label">Nama Baru</label>
+            <input type="text" id="input-rename-name" class="form-input mono" autocomplete="off" required>
+          </div>
+          <div class="form-field modal-field-gap">
+            <label for="input-rename-dest" class="form-label">
+              <span>Folder Tujuan</span>
+              <span class="form-hint">Opsional (kosong = root)</span>
+            </label>
+            <input type="text" id="input-rename-dest" class="form-input mono" autocomplete="off" placeholder="contoh: stacks/app">
+          </div>
+          <div id="rename-error-msg" class="form-error-msg" hidden></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btn-cancel-rename" class="btn btn--sm">Batal</button>
+          <button type="submit" id="btn-submit-rename" class="btn btn--sm btn--primary">Simpan Perubahan</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       MODAL: FILE MANAGER — KONFIRMASI HAPUS
+       ==================================================================== -->
+  <div id="modal-file-delete" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-file-delete-title" hidden>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="modal-file-delete-title" class="modal-title">Konfirmasi Hapus</h3>
+        <button type="button" id="btn-close-file-delete" class="btn btn--xs btn--ghost" aria-label="Tutup">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="file-delete-desc" class="modal-confirm-lead">Apakah Anda yakin ingin menghapus item berikut?</p>
+        <ul id="file-delete-list" class="file-delete-list mono"></ul>
+        <p class="modal-confirm-note">Penghapusan bersifat permanen dan tidak dapat dibatalkan.</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-cancel-file-delete" class="btn btn--sm">Batal</button>
+        <button type="button" id="btn-confirm-file-delete" class="btn btn--sm btn--danger-solid">Ya, Hapus</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       MODAL: FILE MANAGER — PRATINJAU & EDITOR BERKAS
+       ==================================================================== -->
+  <div id="modal-file-preview" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="file-preview-title" hidden>
+    <div class="modal-dialog modal-dialog--wide modal-dialog--editor">
+      <div class="modal-header">
+        <div class="file-preview-head-copy">
+          <div class="file-preview-title-row">
+            <h3 id="file-preview-title" class="modal-title mono">--</h3>
+            <span id="file-preview-dirty-badge" class="badge badge--amber" hidden>Belum disimpan</span>
+          </div>
+          <div id="file-preview-meta" class="form-hint mono">--</div>
+        </div>
+        <button type="button" id="btn-close-file-preview" class="btn btn--xs btn--ghost" aria-label="Tutup">✕</button>
+      </div>
+
+      <div class="modal-body file-preview-body">
+        <div id="file-preview-loading" class="file-preview-loading" hidden>Memuat berkas...</div>
+
+        <!-- Text Editor -->
+        <div id="file-editor-wrap" hidden>
+          <div id="file-editor-truncated" class="security-notice" role="note" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+              <line x1="12" y1="9" x2="12" y2="13"></line>
+              <line x1="12" y1="17" x2="12.01" y2="17"></line>
+            </svg>
+            <div>
+              <strong>Berkas terpotong (mode baca saja):</strong> Ukuran berkas melebihi batas tampilan editor. Gunakan tombol <strong>Unduh</strong> untuk melihat isi lengkapnya.
+            </div>
+          </div>
+          <label for="input-file-editor" class="sr-only">Isi Berkas Teks</label>
+          <textarea id="input-file-editor" class="code-editor file-editor-textarea mono" rows="18" spellcheck="false"></textarea>
+          <div id="file-editor-error" class="form-error-msg" hidden></div>
+        </div>
+
+        <!-- Image Preview -->
+        <div id="file-image-wrap" class="file-image-wrap" hidden>
+          <img id="img-file-preview" class="file-preview-img" alt="Pratinjau gambar">
+          <div id="file-image-error" class="form-error-msg" hidden>Gagal memuat pratinjau gambar.</div>
+        </div>
+      </div>
+
+      <div class="modal-footer file-preview-footer">
+        <span id="file-preview-hint" class="form-hint">Tekan <code class="mono">Ctrl+S</code> untuk menyimpan</span>
+        <div class="header-actions">
+          <a id="btn-file-preview-download" class="btn btn--sm" href="#" download>Unduh</a>
+          <button type="button" id="btn-close-file-preview-footer" class="btn btn--sm">Tutup</button>
+          <button type="button" id="btn-file-editor-save" class="btn btn--sm btn--primary" hidden>Simpan</button>
+        </div>
       </div>
     </div>
   </div>

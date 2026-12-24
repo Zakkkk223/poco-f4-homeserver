@@ -10,7 +10,7 @@ Kumpulan skrip otomatisasi, konfigurasi Docker, panduan lengkap, dan aplikasi ko
   - **Profile `automation` (AI Ecosystem):** **`n8n`** terhubung langsung ke `http://9router:20128/v1` + 2 template workflow JSON siap pakai, sinkronisasi **Obsidian Second Brain** (`obsidian-sync.sh`), dan **Voice-to-Agent Whisper** (`voice-transcribe.sh`)
   - **Profile `homelab` (Layanan Harian):** **`AdGuard Home`** (DNS Ad-Blocker rumah), **`Vaultwarden`** (Password Manager Rust), & **`Stirling PDF`** (Suite olah PDF privat)
 - **Hermes Agent (`hermes-gateway`)** + **`Hermes WebUI`** (antarmuka web 3-panel ala Antigravity dengan riwayat percakapan yang bisa diklik kembali)
-- **POCO Panel v2** (`panel/`) — Web Control Panel ringan berbasis **Rust (`Axum`) single binary (~6–12 MB RAM)** dengan frontend PWA tertanam langsung: **Grafik Historis 24 Jam (SVG)**, **Web Terminal Interaktif (WebSocket PTY)**, **Tab Hosting (Editor `Caddyfile` & Cloudflare Tunnel)**, **Auto-Update Binary dari GitHub**, Quick Launch Hub lengkap, dan GitHub Actions CI (`aarch64` & `x86_64`)
+- **POCO Panel v2.1** (`panel/`) — Web Control Panel ringan berbasis **Rust (`Axum`) single binary (~6–12 MB RAM)** dengan frontend PWA tertanam langsung: **Grafik Historis 24 Jam (SVG)**, **Tab Berkas (File Manager bawaan tanpa container Docker FileBrowser terpisah)**, **Web Terminal Interaktif (WebSocket PTY)**, **Tab Hosting (Editor `Caddyfile` & Cloudflare Tunnel)**, **Auto-Update Binary dari GitHub**, Quick Launch Hub lengkap, dan GitHub Actions CI (`aarch64` & `x86_64`)
 - **Tailscale Serve HTTPS** — Akses aman seluruh layanan dari luar jaringan Wi-Fi (4G/5G) tanpa beli domain dan tanpa port forwarding router
 
 ---
@@ -28,12 +28,12 @@ poco-f4-homeserver/
 │   ├── setup_server_poco_f4.md         # Panduan lengkap setup Ubuntu, Docker, 9Router, Hermes, POCO Panel, & Tailscale
 │   ├── ai_ecosystem_guide.md           # Panduan AI Ecosystem: n8n + 9Router, Obsidian Second Brain, & Voice-to-Agent
 │   └── homelab_services_guide.md       # Panduan Homelab: AdGuard Home, Vaultwarden, Stirling PDF, & estimasi RAM 8GB
-├── panel/                              # POCO Panel v2 — Web Control Center (Rust / Axum Single Binary + Embedded PWA)
+├── panel/                              # POCO Panel v2.1 — Web Control Center (Rust / Axum Single Binary + Embedded PWA)
 │   ├── Cargo.toml
 │   ├── .cargo/config.toml              # Konfigurasi linker cross-compile aarch64-unknown-linux-gnu
-│   ├── src/                            # main.rs, lib.rs, models.rs, drivers.rs, metrics.rs (24h), pty.rs (Web Terminal)
+│   ├── src/                            # main.rs, lib.rs, models.rs, drivers.rs, files.rs (File Manager), metrics.rs (24h), pty.rs (Web Terminal)
 │   ├── static/                         # HTML, CSS, JS, PWA manifest & icon (tertanam otomatis saat compile)
-│   ├── tests/api_tests.rs              # Integration tests Rust (keamanan, allowlist, auth, WS PTY, API v2)
+│   ├── tests/api_tests.rs              # Integration tests Rust (keamanan, allowlist, auth, File Manager, WS PTY, API v2.1)
 │   ├── install-panel.sh                # One-click installer binary Rust di Ubuntu Droidspaces
 │   ├── poco-panel.service
 │   └── README.md
@@ -85,7 +85,7 @@ poco-f4-homeserver/
    docker compose --profile hosting --profile automation --profile homelab up -d
    ```
    Lihat panduan lanjutan di [docs/ai_ecosystem_guide.md](docs/ai_ecosystem_guide.md) dan [docs/homelab_services_guide.md](docs/homelab_services_guide.md).
-4. **Jalankan POCO Panel v2 (Mode Demo di PC atau Live di POCO F4):** Lihat [panel/README.md](panel/README.md).
+4. **Jalankan POCO Panel v2.1 (Mode Demo di PC atau Live di POCO F4):** Lihat [panel/README.md](panel/README.md).
    ```bash
    cd ~/poco-f4-homeserver/panel
    ./install-panel.sh
@@ -95,7 +95,7 @@ poco-f4-homeserver/
    | Port Tailscale HTTPS | Layanan | Target Lokal | Profile / Unit |
    | :--- | :--- | :--- | :--- |
    | `:443` (default) | **Hermes WebUI** (Chat & Riwayat Percakapan) | `127.0.0.1:8787` | `systemd` (`hermes-webui`) |
-   | `:7443` | **POCO Panel v2** (Kontrol Hardware, Hosting, Terminal) | `127.0.0.1:7777` | `systemd` (`poco-panel`) |
+   | `:7443` | **POCO Panel v2.1** (Kontrol Hardware, Hosting, Berkas, Terminal) | `127.0.0.1:7777` | `systemd` (`poco-panel`) |
    | `:8443` | **9Router Dashboard** (`/dashboard`) | `127.0.0.1:20128` | Docker default |
    | `:9443` | **Uptime Kuma** (Monitoring 24/7) | `127.0.0.1:3001` | Docker default |
    | `:5443` | **n8n** (AI Workflow Automation) | `127.0.0.1:5678` | Docker `--profile automation` |

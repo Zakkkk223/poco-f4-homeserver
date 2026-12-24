@@ -1,4 +1,5 @@
 pub mod drivers;
+pub mod files;
 pub mod metrics;
 pub mod models;
 pub mod pty;
@@ -10,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -23,13 +24,16 @@ use crate::drivers::{
     build_driver, detect_mode, load_links, load_power_config, save_links, save_power_config,
     DriverError, SystemDriver,
 };
+use crate::files::FileManager;
 use crate::metrics::MetricsStore;
 use crate::models::{
     is_allowed_action, is_allowed_log_source, is_allowed_service_action, is_allowed_systemd_unit,
     validate_docker_name, ActionRequest, AuthActionResponse, AuthStatusResponse, CaddyfileRequest,
-    HealthResponse, LinksRequest, LinksSaveResponse, LoginRequest, LogsQuery, MetricsQuery,
-    PowerConfigRequest, PowerConfigSaveResponse, PowerUpdateResponse, ProfileRequest,
-    ToggleRequest, APP_VERSION, AUTH_COOKIE_NAME,
+    FileContentSaveRequest, FileDeleteRequest, FileMkdirRequest, FileRenameRequest,
+    FilesDownloadQuery, FilesListQuery, FilesPathQuery, FilesUploadQuery, HealthResponse,
+    LinksRequest, LinksSaveResponse, LoginRequest, LogsQuery, MetricsQuery, PowerConfigRequest,
+    PowerConfigSaveResponse, PowerUpdateResponse, ProfileRequest, ToggleRequest, APP_VERSION,
+    AUTH_COOKIE_NAME,
 };
 
 // Embedded PWA frontend assets (single-binary deployment on POCO F4!)
@@ -50,16 +54,20 @@ const PANEL_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'
 pub struct AppState {
     pub driver: Arc<dyn SystemDriver>,
     pub metrics: Arc<MetricsStore>,
+    pub files: Arc<FileManager>,
     sessions: Arc<Mutex<HashMap<String, Instant>>>,
     login_failures: Arc<Mutex<HashMap<String, Vec<Instant>>>>,
 }
 
 impl AppState {
     pub fn new(driver: Arc<dyn SystemDriver>) -> Self {
-        let metrics = Arc::new(MetricsStore::new_for_mode(driver.mode()));
+        let mode = driver.mode();
+        let metrics = Arc::new(MetricsStore::new_for_mode(mode));
+        let files = Arc::new(FileManager::new_for_mode(mode));
         Self {
             driver,
             metrics,
+            files,
             sessions: Arc::new(Mutex::new(HashMap::new())),
             login_failures: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -783,6 +791,123 @@ async fn api_terminal_ws(
 }
 
 // ---------------------------------------------------------------------------
+// File Manager API Handlers (Sandboxed)
+// ---------------------------------------------------------------------------
+
+async fn api_files_list(
+    State(state): State<AppState>,
+    Query(q): Query<FilesListQuery>,
+) -> Response {
+    let files = state.files.clone();
+    let path = q.path;
+    match tokio::task::spawn_blocking(move || files.list_dir(&path)).await {
+        Ok(Ok(data)) => Json(data).into_response(),
+        Ok(Err(e)) => e.into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_files_upload(
+    State(state): State<AppState>,
+    Query(q): Query<FilesUploadQuery>,
+    multipart: Multipart,
+) -> Response {
+    match state
+        .files
+        .handle_upload(&q.path, q.overwrite, multipart)
+        .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn api_files_download(
+    State(state): State<AppState>,
+    Query(q): Query<FilesDownloadQuery>,
+) -> Response {
+    let files = state.files.clone();
+    let path = q.path;
+    let inline = q.inline;
+    match tokio::task::spawn_blocking(move || files.prepare_download(&path, inline)).await {
+        Ok(Ok(prepared)) => prepared.into_response(),
+        Ok(Err(e)) => e.into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_files_get_content(
+    State(state): State<AppState>,
+    Query(q): Query<FilesPathQuery>,
+) -> Response {
+    let files = state.files.clone();
+    let path = q.path;
+    match tokio::task::spawn_blocking(move || files.read_content(&path)).await {
+        Ok(Ok(data)) => Json(data).into_response(),
+        Ok(Err(e)) => e.into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_files_save_content(
+    State(state): State<AppState>,
+    Json(payload): Json<FileContentSaveRequest>,
+) -> Response {
+    let files = state.files.clone();
+    match tokio::task::spawn_blocking(move || files.save_content(&payload.path, &payload.content))
+        .await
+    {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => e.into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_files_mkdir(
+    State(state): State<AppState>,
+    Json(payload): Json<FileMkdirRequest>,
+) -> Response {
+    let files = state.files.clone();
+    match tokio::task::spawn_blocking(move || files.mkdir(&payload.path, &payload.name)).await {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => e.into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_files_rename(
+    State(state): State<AppState>,
+    Json(payload): Json<FileRenameRequest>,
+) -> Response {
+    let files = state.files.clone();
+    match tokio::task::spawn_blocking(move || {
+        files.rename_or_move(
+            &payload.path,
+            payload.new_name.as_deref(),
+            payload.dest_dir.as_deref(),
+        )
+    })
+    .await
+    {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => e.into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_files_delete(
+    State(state): State<AppState>,
+    Json(payload): Json<FileDeleteRequest>,
+) -> Response {
+    let files = state.files.clone();
+    match tokio::task::spawn_blocking(move || files.delete_paths(&payload.paths)).await {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => e.into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Static PWA Assets (Embedded + Optional Disk Override with Traversal Guard)
 // ---------------------------------------------------------------------------
 
@@ -867,6 +992,10 @@ async fn serve_static_asset(Path(asset_path): Path<String>) -> Response {
 }
 
 pub fn build_router(state: AppState) -> Router {
+    // Allow 256 KiB multipart framing overhead above the configured file payload cap;
+    // the upload handler also enforces the exact file payload byte cap.
+    let upload_body_limit = state.files.max_upload_bytes().saturating_add(256 * 1024);
+
     let protected_api = Router::new()
         .route("/api/overview", get(api_overview))
         .route("/api/metrics/history", get(api_metrics_history))
@@ -896,6 +1025,19 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/hosting/toggle", post(api_hosting_toggle))
         .route("/api/update/check", get(api_update_check))
         .route("/api/update/apply", post(api_update_apply))
+        .route("/api/files/list", get(api_files_list))
+        .route(
+            "/api/files/upload",
+            post(api_files_upload).layer(DefaultBodyLimit::max(upload_body_limit)),
+        )
+        .route("/api/files/download", get(api_files_download))
+        .route(
+            "/api/files/content",
+            get(api_files_get_content).post(api_files_save_content),
+        )
+        .route("/api/files/mkdir", post(api_files_mkdir))
+        .route("/api/files/rename", post(api_files_rename))
+        .route("/api/files/delete", post(api_files_delete))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_auth_middleware,

@@ -4,16 +4,17 @@ Panel kontrol web ringan (*self-hosted*, **1 file binary Rust tunggal** dengan f
 
 ---
 
-## Fitur Utama (v2)
+## Fitur Utama (v2.1)
 
 - **Ringkasan Real-Time & Grafik Historis 24 Jam:** Pemantauan CPU, RAM, ZRAM (`zstd`), Storage UFS, Jaringan, status daya/suhu, lengkap dengan **Grafik SVG Tren 24 Jam** (`1J` / `6J` / `24J` tanpa library eksternal, tersimpan di `~/.config/poco-metrics-history.json`) untuk **Suhu Baterai (°C)**, **CPU (%)**, dan **RAM (%)**.
 - **Quick Launch Hub Lengkap:** Akses satu klik ke seluruh layanan Tailscale Serve — **Hermes WebUI** (`:443`), **9Router** (`:8443`), **Uptime Kuma** (`:9443`), serta layanan **AI & Homelab** (**n8n** `:5443`, **AdGuard Home** `:3443`, **Vaultwarden** `:8243`, **Stirling PDF** `:8043`) dengan fitur *Auto-fill Tailnet*.
 - **Daya & Kernel (`Ki-Kernel`):** Saklar **Hardware Bypass Charging** (`/proc/bypass_charging`), **Fast Charge** (`/proc/fast_charge`), pemilih **Ki-Profile** (`0` Hemat Daya, `1` Seimbang, `2` Performa), serta konfigurasi batas cas & alert Telegram (`~/.config/poco-watchdog.env` `chmod 600`).
 - **Layanan & Docker:** Kontrol `start / stop / restart` dan log cepat untuk unit `systemd` ter-allowlist serta seluruh container Docker (`9router`, `uptime-kuma`, `caddy`, `cloudflared`, `n8n`, `adguardhome`, `vaultwarden`, `stirling-pdf`), plus **Update Stack** & **Docker Prune**.
 - **Tab Hosting (`Caddy` + `Cloudflare Tunnel`):** Pantau status `caddy`, `cloudflared`, dan daftar folder situs statis `ubuntu/sites/`, aktifkan/hentikan stack hosting satu klik, **Editor `Caddyfile`** langsung dari browser dengan backup otomatis (`Caddyfile.bak`) dan proteksi anti-ekspose port privat (`7777`, `8787`, `20128`, `3001`, `5678`, `8222`, `3000`), serta **Reload Caddy** tanpa downtime.
+- **Tab Berkas (Built-in File Manager — v2.1):** Penjelajah berkas langsung di dalam binary Rust (**tanpa container Docker FileBrowser tambahan**): *drag & drop* multi-file upload dengan bilah progres langsung, *breadcrumb* & pintasan direktori (`Home`, `stacks`, `backups`, `scripts`), pencarian & pengurutan, buat folder/berkas baru, ubah nama/pindah, hapus tunggal & massal (*multi-select*), pratinjau gambar, serta editor teks/kode (`Ctrl+S`) dengan proteksi anti-*path traversal* & blokir berkas sensitif.
 - **Tab Terminal (Web Terminal Interaktif):** Sesi terminal interaktif berbasis **WebSocket PTY** (`/api/terminal/ws`) yang membuka `/bin/bash -l` asli di POCO F4 (atau shell simulasi realistis pada mode demo), lengkap dengan riwayat perintah (`ArrowUp`/`ArrowDown`) dan *quick-command chips*.
 - **Sistem (Backup, Log & Auto-Update):** Daftar arsip `~/backups/`, tombol **Backup Sekarang**, **Live Log Viewer** (`hermes-webui`, `hermes-gateway`, `9router`, `uptime-kuma`, `caddy`, `cloudflared`, `n8n`, `adguardhome`, `vaultwarden`, `stirling-pdf`, `backup`, `docker-maintenance`, `poco-panel`), **Hermes Doctor**, **Update Hermes**, **Auto-Update Binary POCO Panel** langsung dari GitHub Releases (dengan verifikasi header ELF & modal konfirmasi), serta **Reboot** aman.
-- **PWA Ready (6 Tab Responsif):** Tampilan dark graphite presisi untuk desktop & mobile (`390px` tanpa *horizontal overflow*), 100% berjalan offline di dalam binary Rust, siap di-*Add to Home Screen* di HP utama.
+- **PWA Ready (7 Tab Responsif):** Tampilan dark graphite presisi untuk desktop & mobile (`390px` tanpa *horizontal overflow*), 100% berjalan offline di dalam binary Rust, siap di-*Add to Home Screen* di HP utama.
 
 ---
 

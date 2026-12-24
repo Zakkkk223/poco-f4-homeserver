@@ -47,6 +47,7 @@
     'power',
     'services',
     'hosting',
+    'files',
     'terminal',
     'maintenance',
   ]);
@@ -72,6 +73,35 @@
     overviewInFlight: false,
     isDisconnected: false,
     busyPowerControl: false,
+    files: {
+      loaded: false,
+      loading: false,
+      rootLabel: 'Home',
+      currentPath: '',
+      parent: null,
+      breadcrumbs: [],
+      entries: [],
+      totalDirs: 0,
+      totalFiles: 0,
+      totalSizeBytes: 0,
+      maxUploadMb: 100,
+      searchQuery: '',
+      sortBy: 'name_asc',
+      selectedPaths: new Set(),
+      dragDepth: 0,
+      uploadXhr: null,
+      renameTarget: null,
+      deleteTargets: [],
+      preview: {
+        open: false,
+        mode: null,
+        path: '',
+        name: '',
+        originalContent: '',
+        dirty: false,
+        truncated: false,
+      },
+    },
     terminal: {
       ws: null,
       connId: 0,
@@ -429,6 +459,8 @@
       fetchServices();
     } else if (viewName === 'hosting') {
       fetchHostingStatus(false);
+    } else if (viewName === 'files') {
+      fetchFiles(state.files.currentPath, false);
     } else if (viewName === 'terminal') {
       ensureTerminalConnected();
     } else if (viewName === 'maintenance') {
@@ -1597,6 +1629,1004 @@
   }
 
   /* ------------------------------------------------------------------------
+     Built-in File Manager View (#view-files)
+     ------------------------------------------------------------------------ */
+  function buildFileDownloadUrl(relPath, inline = false) {
+    return `/api/files/download?path=${encodeURIComponent(relPath || '')}&inline=${inline ? 1 : 0}`;
+  }
+
+  function joinRelPath(dir, name) {
+    const cleanDir = String(dir || '').replace(/^\/+|\/+$/g, '');
+    const cleanName = String(name || '').replace(/^\/+|\/+$/g, '');
+    return cleanDir ? `${cleanDir}/${cleanName}` : cleanName;
+  }
+
+  function parentRelPath(relPath) {
+    const clean = String(relPath || '').replace(/^\/+|\/+$/g, '');
+    if (!clean) return '';
+    const idx = clean.lastIndexOf('/');
+    return idx === -1 ? '' : clean.slice(0, idx);
+  }
+
+  function isValidEntryName(name) {
+    if (!name || name === '.' || name === '..') return false;
+    return !(/[\\/\0]/.test(name));
+  }
+
+  function currentDirDisplayLabel() {
+    const f = state.files;
+    if (!f.currentPath) return f.rootLabel || 'Home';
+    return `${f.rootLabel || 'Home'}/${f.currentPath}`;
+  }
+
+  function createSvgElement(paths, viewBox = '0 0 24 24') {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', viewBox);
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.85');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+
+    paths.forEach(([tag, attrs]) => {
+      const node = document.createElementNS(ns, tag);
+      Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, v));
+      svg.appendChild(node);
+    });
+    return svg;
+  }
+
+  function createFileIconEl(entry) {
+    const wrap = document.createElement('span');
+    if (entry.is_dir) {
+      wrap.className = 'file-icon file-icon--dir';
+      wrap.appendChild(createSvgElement([
+        ['path', { d: 'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z' }],
+      ]));
+    } else if (entry.is_image) {
+      wrap.className = 'file-icon file-icon--image';
+      wrap.appendChild(createSvgElement([
+        ['rect', { x: '3', y: '3', width: '18', height: '18', rx: '2', ry: '2' }],
+        ['circle', { cx: '8.5', cy: '8.5', r: '1.5' }],
+        ['polyline', { points: '21 15 16 10 5 21' }],
+      ]));
+    } else if (entry.is_text) {
+      wrap.className = 'file-icon file-icon--text';
+      wrap.appendChild(createSvgElement([
+        ['path', { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z' }],
+        ['polyline', { points: '14 2 14 8 20 8' }],
+        ['line', { x1: '8', y1: '13', x2: '16', y2: '13' }],
+        ['line', { x1: '8', y1: '17', x2: '13', y2: '17' }],
+      ]));
+    } else {
+      wrap.className = 'file-icon';
+      wrap.appendChild(createSvgElement([
+        ['path', { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z' }],
+        ['polyline', { points: '14 2 14 8 20 8' }],
+      ]));
+    }
+    return wrap;
+  }
+
+  function triggerFileDownload(relPath, fileName) {
+    const a = document.createElement('a');
+    a.href = buildFileDownloadUrl(relPath, false);
+    if (fileName) a.download = fileName;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  function getFilteredSortedEntries() {
+    const f = state.files;
+    const query = (f.searchQuery || '').trim().toLowerCase();
+    const list = query
+      ? f.entries.filter((e) => String(e.name || '').toLowerCase().includes(query))
+      : f.entries.slice();
+
+    const cmpName = (a, b) =>
+      String(a.name || '').localeCompare(String(b.name || ''), 'id', {
+        sensitivity: 'base',
+        numeric: true,
+      });
+
+    list.sort((a, b) => {
+      if (Boolean(a.is_dir) !== Boolean(b.is_dir)) {
+        return a.is_dir ? -1 : 1;
+      }
+      switch (f.sortBy) {
+        case 'name_desc':
+          return cmpName(b, a);
+        case 'size_desc':
+          return (Number(b.size_bytes) || 0) - (Number(a.size_bytes) || 0) || cmpName(a, b);
+        case 'size_asc':
+          return (Number(a.size_bytes) || 0) - (Number(b.size_bytes) || 0) || cmpName(a, b);
+        case 'modified_desc': {
+          const ta = Date.parse(a.modified || '') || 0;
+          const tb = Date.parse(b.modified || '') || 0;
+          return tb - ta || cmpName(a, b);
+        }
+        case 'modified_asc': {
+          const ta = Date.parse(a.modified || '') || 0;
+          const tb = Date.parse(b.modified || '') || 0;
+          return ta - tb || cmpName(a, b);
+        }
+        case 'name_asc':
+        default:
+          return cmpName(a, b);
+      }
+    });
+
+    return list;
+  }
+
+  function renderFilesBreadcrumbs() {
+    const nav = $('files-breadcrumbs');
+    if (!nav) return;
+    nav.textContent = '';
+
+    const crumbs = Array.isArray(state.files.breadcrumbs) && state.files.breadcrumbs.length > 0
+      ? state.files.breadcrumbs
+      : [{ name: state.files.rootLabel || 'Home', path: '' }];
+
+    crumbs.forEach((crumb, idx) => {
+      if (idx > 0) {
+        const sep = document.createElement('span');
+        sep.className = 'files-crumb-sep';
+        sep.setAttribute('aria-hidden', 'true');
+        sep.textContent = '/';
+        nav.appendChild(sep);
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const isLast = idx === crumbs.length - 1;
+      btn.className = `files-crumb-btn${isLast ? ' is-current' : ''}`;
+      btn.textContent = crumb.name || 'Home';
+      btn.dataset.crumbPath = crumb.path || '';
+      if (isLast) {
+        btn.setAttribute('aria-current', 'page');
+      } else {
+        btn.addEventListener('click', () => fetchFiles(crumb.path || '', true));
+      }
+      nav.appendChild(btn);
+    });
+
+    const upBtn = $('btn-files-up');
+    if (upBtn) {
+      const hasParent = state.files.parent !== null && state.files.parent !== undefined;
+      upBtn.disabled = !hasParent && !state.files.currentPath;
+    }
+
+    // Highlight active quick directory chip
+    document.querySelectorAll('.files-chip[data-path]').forEach((chip) => {
+      const chipPath = chip.dataset.path || '';
+      const cur = state.files.currentPath || '';
+      const active = chipPath === '' ? cur === '' : cur === chipPath || cur.startsWith(`${chipPath}/`);
+      chip.classList.toggle('is-active', active);
+    });
+
+    setText('files-drop-target-label', currentDirDisplayLabel());
+  }
+
+  function updateFilesSelectionUI() {
+    const visible = getFilteredSortedEntries();
+    const sel = state.files.selectedPaths;
+    const count = sel.size;
+
+    const delBtn = $('btn-files-delete-selected');
+    if (delBtn) {
+      delBtn.hidden = count === 0;
+      delBtn.textContent = `Hapus Terpilih (${count})`;
+    }
+
+    const visibleSelectedCount = visible.filter((e) => sel.has(e.path)).length;
+    const allChecked = visible.length > 0 && visibleSelectedCount === visible.length;
+    const someChecked = visibleSelectedCount > 0 && visibleSelectedCount < visible.length;
+
+    ['checkbox-files-all', 'checkbox-files-all-mobile'].forEach((id) => {
+      const cb = $(id);
+      if (cb) {
+        cb.checked = allChecked;
+        cb.indeterminate = someChecked;
+        cb.disabled = visible.length === 0;
+      }
+    });
+
+    const tbody = $('files-tbody');
+    if (tbody) {
+      tbody.querySelectorAll('tr[data-entry-path]').forEach((tr) => {
+        const p = tr.dataset.entryPath;
+        const checked = sel.has(p);
+        tr.classList.toggle('is-selected', checked);
+        const cb = tr.querySelector('input.files-row-check');
+        if (cb) cb.checked = checked;
+      });
+    }
+  }
+
+  function renderFilesTable() {
+    const tbody = $('files-tbody');
+    if (!tbody) return;
+    tbody.textContent = '';
+
+    const visible = getFilteredSortedEntries();
+    const f = state.files;
+
+    setText(
+      'files-stats-badge',
+      `${f.totalDirs} folder · ${f.totalFiles} berkas · ${formatBytes(f.totalSizeBytes)}`
+    );
+    setText('files-max-upload-hint', `Maks. unggah: ${f.maxUploadMb || 100} MB`);
+
+    if (visible.length === 0) {
+      const tr = document.createElement('tr');
+      tr.className = 'files-empty-row';
+      const td = document.createElement('td');
+      td.colSpan = 5;
+      td.className = 'table-empty';
+      td.textContent = f.searchQuery.trim()
+        ? `Tidak ada berkas yang cocok dengan "${f.searchQuery.trim()}".`
+        : 'Folder ini kosong. Seret berkas ke sini atau klik "Unggah Berkas".';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      updateFilesSelectionUI();
+      return;
+    }
+
+    visible.forEach((entry) => {
+      const tr = document.createElement('tr');
+      tr.dataset.entryPath = entry.path;
+      if (f.selectedPaths.has(entry.path)) {
+        tr.classList.add('is-selected');
+      }
+
+      // 1. Checkbox column
+      const tdCheck = document.createElement('td');
+      tdCheck.className = 'cell-check';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'files-checkbox files-row-check';
+      cb.checked = f.selectedPaths.has(entry.path);
+      cb.setAttribute('aria-label', `Pilih ${entry.name}`);
+      cb.addEventListener('change', () => {
+        if (cb.checked) {
+          f.selectedPaths.add(entry.path);
+        } else {
+          f.selectedPaths.delete(entry.path);
+        }
+        updateFilesSelectionUI();
+      });
+      tdCheck.appendChild(cb);
+
+      // 2. Name & Icon column
+      const tdName = document.createElement('td');
+      tdName.className = 'cell-primary';
+      const entryCell = document.createElement('div');
+      entryCell.className = 'file-entry-cell';
+
+      const nameBtn = document.createElement('button');
+      nameBtn.type = 'button';
+      nameBtn.className = 'file-entry-btn';
+      nameBtn.appendChild(createFileIconEl(entry));
+
+      const copy = document.createElement('span');
+      copy.className = 'file-entry-copy';
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'file-entry-name mono';
+      nameSpan.textContent = entry.name || '--';
+      copy.appendChild(nameSpan);
+
+      if (entry.permissions || entry.extension) {
+        const meta = document.createElement('span');
+        meta.className = 'file-entry-meta mono';
+        const parts = [];
+        if (entry.is_dir) parts.push('folder');
+        else if (entry.extension) parts.push(`.${entry.extension}`);
+        if (entry.permissions) parts.push(entry.permissions);
+        meta.textContent = parts.join(' · ');
+        copy.appendChild(meta);
+      }
+
+      nameBtn.appendChild(copy);
+      nameBtn.addEventListener('click', () => {
+        if (entry.is_dir) {
+          fetchFiles(entry.path, true);
+        } else if (entry.is_text || entry.is_image) {
+          openFilePreviewModal(entry);
+        } else {
+          triggerFileDownload(entry.path, entry.name);
+        }
+      });
+
+      entryCell.appendChild(nameBtn);
+      tdName.appendChild(entryCell);
+
+      // 3. Size column
+      const tdSize = document.createElement('td');
+      tdSize.className = 'mono cell-meta-size';
+      tdSize.setAttribute('data-label', 'Ukuran');
+      tdSize.textContent = entry.is_dir ? '—' : formatBytes(entry.size_bytes);
+
+      // 4. Modified column
+      const tdMod = document.createElement('td');
+      tdMod.className = 'mono cell-meta-time';
+      tdMod.setAttribute('data-label', 'Diubah');
+      tdMod.textContent = formatTimestamp(entry.modified);
+
+      // 5. Actions column
+      const tdActions = document.createElement('td');
+      tdActions.className = 'cell-actions';
+      const actions = document.createElement('div');
+      actions.className = 'svc-actions';
+
+      if (entry.is_dir) {
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'btn btn--xs';
+        openBtn.textContent = 'Buka';
+        openBtn.addEventListener('click', () => fetchFiles(entry.path, true));
+        actions.appendChild(openBtn);
+      } else {
+        if (entry.is_text) {
+          const editBtn = document.createElement('button');
+          editBtn.type = 'button';
+          editBtn.className = 'btn btn--xs btn--primary';
+          editBtn.textContent = 'Edit';
+          editBtn.addEventListener('click', () => openFilePreviewModal(entry));
+          actions.appendChild(editBtn);
+        } else if (entry.is_image) {
+          const prevBtn = document.createElement('button');
+          prevBtn.type = 'button';
+          prevBtn.className = 'btn btn--xs btn--primary';
+          prevBtn.textContent = 'Pratinjau';
+          prevBtn.addEventListener('click', () => openFilePreviewModal(entry));
+          actions.appendChild(prevBtn);
+        }
+
+        const dlLink = document.createElement('a');
+        dlLink.className = 'btn btn--xs';
+        dlLink.href = buildFileDownloadUrl(entry.path, false);
+        dlLink.download = entry.name || '';
+        dlLink.textContent = 'Unduh';
+        actions.appendChild(dlLink);
+      }
+
+      const renameBtn = document.createElement('button');
+      renameBtn.type = 'button';
+      renameBtn.className = 'btn btn--xs';
+      renameBtn.textContent = 'Ubah Nama';
+      renameBtn.addEventListener('click', () => openRenameModal(entry));
+      actions.appendChild(renameBtn);
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn--xs btn--danger';
+      delBtn.textContent = 'Hapus';
+      delBtn.addEventListener('click', () => openFileDeleteModal([entry.path]));
+      actions.appendChild(delBtn);
+
+      tdActions.appendChild(actions);
+
+      tr.appendChild(tdCheck);
+      tr.appendChild(tdName);
+      tr.appendChild(tdSize);
+      tr.appendChild(tdMod);
+      tr.appendChild(tdActions);
+      tbody.appendChild(tr);
+    });
+
+    updateFilesSelectionUI();
+  }
+
+  async function fetchFiles(relPath = state.files.currentPath, clearSearch = false) {
+    if (state.authRequired && !state.authenticated) return;
+    const targetPath = typeof relPath === 'string' ? relPath : '';
+    state.files.loading = true;
+
+    try {
+      const data = await apiRequest(`/api/files/list?path=${encodeURIComponent(targetPath)}`);
+      state.files.loaded = true;
+      state.files.rootLabel = data.root_label || 'Home';
+      state.files.currentPath = typeof data.path === 'string' ? data.path : targetPath;
+      state.files.parent = data.parent !== undefined ? data.parent : null;
+      state.files.breadcrumbs = Array.isArray(data.breadcrumbs) ? data.breadcrumbs : [];
+      state.files.entries = Array.isArray(data.entries) ? data.entries : [];
+      state.files.totalDirs = Number(data.total_dirs ?? 0);
+      state.files.totalFiles = Number(data.total_files ?? 0);
+      state.files.totalSizeBytes = Number(data.total_size_bytes ?? 0);
+      state.files.maxUploadMb = Number(data.max_upload_mb ?? 100);
+      state.files.selectedPaths.clear();
+
+      if (clearSearch) {
+        state.files.searchQuery = '';
+        const searchEl = $('input-files-search');
+        if (searchEl) searchEl.value = '';
+      }
+
+      renderFilesBreadcrumbs();
+      renderFilesTable();
+    } catch (err) {
+      showToast(err.message || 'Gagal memuat daftar berkas.', 'error');
+      if (!state.files.loaded) {
+        const tbody = $('files-tbody');
+        if (tbody) {
+          tbody.textContent = '';
+          const tr = document.createElement('tr');
+          tr.className = 'files-empty-row';
+          const td = document.createElement('td');
+          td.colSpan = 5;
+          td.className = 'table-empty';
+          td.textContent = err.message || 'Gagal memuat daftar berkas.';
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+        }
+      }
+    } finally {
+      state.files.loading = false;
+    }
+  }
+
+  function handleSelectAllFiles(checked) {
+    const visible = getFilteredSortedEntries();
+    if (checked) {
+      visible.forEach((e) => state.files.selectedPaths.add(e.path));
+    } else {
+      visible.forEach((e) => state.files.selectedPaths.delete(e.path));
+    }
+    updateFilesSelectionUI();
+  }
+
+  /* -- Drag & Drop + Multi-File XHR Upload -- */
+  function setFilesDropOverlay(visible) {
+    const overlay = $('files-drop-overlay');
+    const panel = $('files-dropzone');
+    if (overlay) {
+      overlay.hidden = !visible;
+      overlay.setAttribute('aria-hidden', visible ? 'false' : 'true');
+    }
+    if (panel) {
+      panel.classList.toggle('is-dragover', visible);
+    }
+  }
+
+  function isAnyFileModalOpen() {
+    return [
+      'modal-login',
+      'modal-file-mkdir',
+      'modal-file-new',
+      'modal-file-rename',
+      'modal-file-delete',
+      'modal-file-preview',
+      'modal-output',
+      'modal-update',
+      'modal-reboot',
+    ].some((id) => {
+      const el = $(id);
+      return el && !el.hidden;
+    });
+  }
+
+  function dataTransferHasFiles(dt) {
+    if (!dt || !dt.types) return false;
+    return Array.from(dt.types).includes('Files');
+  }
+
+  function hideUploadProgress() {
+    const box = $('files-upload-progress');
+    if (box) box.hidden = true;
+    state.files.uploadXhr = null;
+  }
+
+  function uploadFiles(fileList) {
+    const files = Array.from(fileList || []).filter((f) => f && typeof f.name === 'string');
+    if (files.length === 0) return;
+
+    if (state.files.uploadXhr) {
+      showToast('Unggahan lain masih berlangsung. Tunggu selesai atau batalkan terlebih dahulu.', 'warning');
+      return;
+    }
+
+    const targetDir = state.files.currentPath || '';
+    const formData = new FormData();
+    let totalBytes = 0;
+    files.forEach((file) => {
+      formData.append('files', file, file.name);
+      totalBytes += Number(file.size) || 0;
+    });
+
+    const label = files.length === 1
+      ? files[0].name
+      : `${files[0].name} (+${files.length - 1} berkas lainnya)`;
+
+    const progressBox = $('files-upload-progress');
+    if (progressBox) progressBox.hidden = false;
+    setText('files-upload-name', `Mengunggah: ${label}`);
+    setText('files-upload-stats', `0 B / ${formatBytes(totalBytes)}`);
+    setText('files-upload-pct', '0%');
+    setProgressBar('files-upload-bar', 0, '');
+
+    const xhr = new XMLHttpRequest();
+    state.files.uploadXhr = xhr;
+    const url = `/api/files/upload?path=${encodeURIComponent(targetDir)}&overwrite=true`;
+
+    xhr.open('POST', url, true);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('Accept', 'application/json');
+
+    xhr.upload.addEventListener('progress', (event) => {
+      const denom = event.lengthComputable && event.total > 0 ? event.total : totalBytes;
+      const pct = denom > 0 ? Math.min(100, Math.round((event.loaded / denom) * 100)) : 0;
+      setText('files-upload-stats', `${formatBytes(event.loaded)} / ${formatBytes(denom)}`);
+      setText('files-upload-pct', `${pct}%`);
+      setProgressBar('files-upload-bar', pct, pct >= 100 ? 'progress-fill--emerald' : '');
+    });
+
+    xhr.addEventListener('load', () => {
+      let data = null;
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch (_) {
+        data = xhr.responseText ? { detail: xhr.responseText } : null;
+      }
+
+      hideUploadProgress();
+
+      if (xhr.status === 401) {
+        state.authenticated = false;
+        state.authRequired = true;
+        openLoginModal();
+        showToast(extractErrorMessage(data, 'Sesi autentikasi diperlukan.'), 'error');
+        return;
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const uploadedCount = Array.isArray(data?.uploaded)
+          ? data.uploaded.length
+          : Number(data?.uploaded ?? files.length);
+        showToast(
+          data?.message || `${uploadedCount} berkas berhasil diunggah.`,
+          'success'
+        );
+        fetchFiles(targetDir, false);
+      } else {
+        showToast(
+          extractErrorMessage(data, `Gagal mengunggah berkas (HTTP ${xhr.status}).`),
+          'error'
+        );
+      }
+    });
+
+    xhr.addEventListener('error', () => {
+      hideUploadProgress();
+      showToast('Koneksi terputus saat mengunggah berkas.', 'error');
+    });
+
+    xhr.addEventListener('abort', () => {
+      hideUploadProgress();
+      showToast('Unggahan berkas dibatalkan.', 'warning');
+    });
+
+    xhr.send(formData);
+  }
+
+  /* -- Modal: Folder Baru -- */
+  function openMkdirModal() {
+    setText('mkdir-parent-label', currentDirDisplayLabel());
+    const input = $('input-mkdir-name');
+    const errEl = $('mkdir-error-msg');
+    if (input) input.value = '';
+    if (errEl) errEl.hidden = true;
+    const modal = $('modal-file-mkdir');
+    if (modal) modal.hidden = false;
+    if (input) window.setTimeout(() => input.focus(), 40);
+  }
+
+  function closeMkdirModal() {
+    const modal = $('modal-file-mkdir');
+    if (modal) modal.hidden = true;
+  }
+
+  async function handleMkdirSubmit(event) {
+    event.preventDefault();
+    const input = $('input-mkdir-name');
+    const errEl = $('mkdir-error-msg');
+    const submitBtn = $('btn-submit-mkdir');
+    if (errEl) errEl.hidden = true;
+
+    const name = (input?.value || '').trim();
+    if (!isValidEntryName(name)) {
+      showFormError(errEl, 'Masukkan nama folder yang valid tanpa karakter "/" atau "..".');
+      return;
+    }
+
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await apiRequest('/api/files/mkdir', {
+        method: 'POST',
+        body: { path: state.files.currentPath || '', name },
+      });
+      closeMkdirModal();
+      showToast(res?.message || `Folder "${name}" berhasil dibuat.`, 'success');
+      await fetchFiles(state.files.currentPath, false);
+    } catch (err) {
+      showFormError(errEl, err.message || 'Gagal membuat folder.');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  }
+
+  /* -- Modal: Berkas Baru -- */
+  function openNewFileModal() {
+    setText('newfile-parent-label', currentDirDisplayLabel());
+    const nameInput = $('input-newfile-name');
+    const contentInput = $('input-newfile-content');
+    const errEl = $('newfile-error-msg');
+    if (nameInput) nameInput.value = '';
+    if (contentInput) contentInput.value = '';
+    if (errEl) errEl.hidden = true;
+    const modal = $('modal-file-new');
+    if (modal) modal.hidden = false;
+    if (nameInput) window.setTimeout(() => nameInput.focus(), 40);
+  }
+
+  function closeNewFileModal() {
+    const modal = $('modal-file-new');
+    if (modal) modal.hidden = true;
+  }
+
+  async function handleNewFileSubmit(event) {
+    event.preventDefault();
+    const nameInput = $('input-newfile-name');
+    const contentInput = $('input-newfile-content');
+    const errEl = $('newfile-error-msg');
+    const submitBtn = $('btn-submit-newfile');
+    if (errEl) errEl.hidden = true;
+
+    const name = (nameInput?.value || '').trim();
+    const content = contentInput ? contentInput.value : '';
+    if (!isValidEntryName(name)) {
+      showFormError(errEl, 'Masukkan nama berkas yang valid tanpa karakter "/" atau "..".');
+      return;
+    }
+
+    const fullPath = joinRelPath(state.files.currentPath, name);
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await apiRequest('/api/files/content', {
+        method: 'POST',
+        body: { path: fullPath, content },
+      });
+      closeNewFileModal();
+      showToast(res?.message || `Berkas "${name}" berhasil dibuat.`, 'success');
+      await fetchFiles(state.files.currentPath, false);
+    } catch (err) {
+      showFormError(errEl, err.message || 'Gagal membuat berkas baru.');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  }
+
+  /* -- Modal: Ubah Nama / Pindah -- */
+  function openRenameModal(entry) {
+    if (!entry) return;
+    state.files.renameTarget = entry;
+    setText('rename-source-path', entry.path || entry.name);
+    const nameInput = $('input-rename-name');
+    const destInput = $('input-rename-dest');
+    const errEl = $('rename-error-msg');
+    if (nameInput) nameInput.value = entry.name || '';
+    if (destInput) destInput.value = parentRelPath(entry.path);
+    if (errEl) errEl.hidden = true;
+
+    const modal = $('modal-file-rename');
+    if (modal) modal.hidden = false;
+    if (nameInput) {
+      window.setTimeout(() => {
+        nameInput.focus();
+        nameInput.select();
+      }, 40);
+    }
+  }
+
+  function closeRenameModal() {
+    const modal = $('modal-file-rename');
+    if (modal) modal.hidden = true;
+    state.files.renameTarget = null;
+  }
+
+  async function handleRenameSubmit(event) {
+    event.preventDefault();
+    const target = state.files.renameTarget;
+    if (!target) return;
+
+    const nameInput = $('input-rename-name');
+    const destInput = $('input-rename-dest');
+    const errEl = $('rename-error-msg');
+    const submitBtn = $('btn-submit-rename');
+    if (errEl) errEl.hidden = true;
+
+    const newName = (nameInput?.value || '').trim();
+    const rawDest = (destInput?.value || '').trim().replace(/^\/+|\/+$/g, '');
+    const origParent = parentRelPath(target.path);
+
+    if (!isValidEntryName(newName)) {
+      showFormError(errEl, 'Masukkan nama baru yang valid tanpa karakter "/" atau "..".');
+      return;
+    }
+    if (rawDest.split('/').includes('..')) {
+      showFormError(errEl, 'Folder tujuan tidak boleh mengandung "..".');
+      return;
+    }
+
+    const payload = {
+      path: target.path,
+      new_name: newName,
+    };
+    if (rawDest !== origParent) {
+      payload.dest_dir = rawDest;
+    }
+
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await apiRequest('/api/files/rename', {
+        method: 'POST',
+        body: payload,
+      });
+      closeRenameModal();
+      showToast(res?.message || `Berhasil diubah menjadi "${newName}".`, 'success');
+      await fetchFiles(state.files.currentPath, false);
+    } catch (err) {
+      showFormError(errEl, err.message || 'Gagal mengubah nama atau memindahkan item.');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  }
+
+  /* -- Modal: Konfirmasi Hapus (Single & Batch) -- */
+  function openFileDeleteModal(paths) {
+    const list = Array.isArray(paths) ? paths.filter(Boolean) : [];
+    if (list.length === 0) return;
+
+    state.files.deleteTargets = list;
+    setText(
+      'file-delete-desc',
+      list.length === 1
+        ? 'Apakah Anda yakin ingin menghapus item berikut?'
+        : `Apakah Anda yakin ingin menghapus ${list.length} item terpilih berikut?`
+    );
+
+    const ul = $('file-delete-list');
+    if (ul) {
+      ul.textContent = '';
+      list.forEach((p) => {
+        const li = document.createElement('li');
+        li.textContent = p;
+        ul.appendChild(li);
+      });
+    }
+
+    const modal = $('modal-file-delete');
+    if (modal) modal.hidden = false;
+  }
+
+  function closeFileDeleteModal() {
+    const modal = $('modal-file-delete');
+    if (modal) modal.hidden = true;
+    state.files.deleteTargets = [];
+  }
+
+  async function handleConfirmFileDelete() {
+    const targets = state.files.deleteTargets.slice();
+    if (targets.length === 0) return;
+
+    const confirmBtn = $('btn-confirm-file-delete');
+    const origText = confirmBtn ? confirmBtn.textContent : '';
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = 'Menghapus...';
+    }
+
+    try {
+      const res = await apiRequest('/api/files/delete', {
+        method: 'POST',
+        body: { paths: targets },
+      });
+      closeFileDeleteModal();
+      const deletedCount = Array.isArray(res?.deleted)
+        ? res.deleted.length
+        : Number(res?.deleted ?? targets.length);
+      showToast(res?.message || `${deletedCount} item berhasil dihapus.`, 'success');
+      await fetchFiles(state.files.currentPath, false);
+    } catch (err) {
+      showToast(err.message || 'Gagal menghapus item.', 'error');
+    } finally {
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = origText;
+      }
+    }
+  }
+
+  /* -- Modal: Pratinjau & Editor Berkas -- */
+  function updateFileEditorDirtyBadge() {
+    const badge = $('file-preview-dirty-badge');
+    if (badge) {
+      badge.hidden = !(state.files.preview.mode === 'text' && state.files.preview.dirty);
+    }
+  }
+
+  function closeFilePreviewModal() {
+    const modal = $('modal-file-preview');
+    if (modal) modal.hidden = true;
+    const img = $('img-file-preview');
+    if (img) img.removeAttribute('src');
+    state.files.preview = {
+      open: false,
+      mode: null,
+      path: '',
+      name: '',
+      originalContent: '',
+      dirty: false,
+      truncated: false,
+    };
+    updateFileEditorDirtyBadge();
+  }
+
+  async function openFilePreviewModal(entry) {
+    if (!entry || entry.is_dir) return;
+
+    const modal = $('modal-file-preview');
+    const loadingEl = $('file-preview-loading');
+    const editorWrap = $('file-editor-wrap');
+    const imageWrap = $('file-image-wrap');
+    const saveBtn = $('btn-file-editor-save');
+    const dlLink = $('btn-file-preview-download');
+    const hintEl = $('file-preview-hint');
+    const errEl = $('file-editor-error');
+    const imgErrEl = $('file-image-error');
+    const truncEl = $('file-editor-truncated');
+
+    setText('file-preview-title', entry.name || '--');
+    setText('file-preview-meta', `${entry.path} · ${formatBytes(entry.size_bytes)}`);
+    if (dlLink) {
+      dlLink.href = buildFileDownloadUrl(entry.path, false);
+      dlLink.download = entry.name || '';
+    }
+    if (errEl) errEl.hidden = true;
+    if (imgErrEl) imgErrEl.hidden = true;
+    if (truncEl) truncEl.hidden = true;
+
+    state.files.preview = {
+      open: true,
+      mode: entry.is_image ? 'image' : 'text',
+      path: entry.path,
+      name: entry.name,
+      originalContent: '',
+      dirty: false,
+      truncated: false,
+    };
+    updateFileEditorDirtyBadge();
+
+    if (modal) modal.hidden = false;
+
+    if (entry.is_image) {
+      if (loadingEl) loadingEl.hidden = true;
+      if (editorWrap) editorWrap.hidden = true;
+      if (saveBtn) saveBtn.hidden = true;
+      if (imageWrap) imageWrap.hidden = false;
+      if (hintEl) hintEl.textContent = 'Pratinjau gambar langsung dari server';
+      const img = $('img-file-preview');
+      if (img) {
+        img.alt = entry.name || 'Pratinjau gambar';
+        img.hidden = false;
+        img.src = buildFileDownloadUrl(entry.path, true);
+      }
+      return;
+    }
+
+    // Text / Code Editor Mode
+    if (imageWrap) imageWrap.hidden = true;
+    if (editorWrap) editorWrap.hidden = true;
+    if (saveBtn) {
+      saveBtn.hidden = false;
+      saveBtn.disabled = true;
+    }
+    if (loadingEl) loadingEl.hidden = false;
+    if (hintEl) hintEl.textContent = 'Tekan Ctrl+S untuk menyimpan perubahan';
+
+    try {
+      const data = await apiRequest(`/api/files/content?path=${encodeURIComponent(entry.path)}`);
+      if (!state.files.preview.open || state.files.preview.path !== entry.path) return;
+
+      const content = typeof data?.content === 'string' ? data.content : '';
+      const truncated = Boolean(data?.truncated);
+      const sizeBytes = Number(data?.size_bytes ?? entry.size_bytes ?? 0);
+
+      state.files.preview.originalContent = content;
+      state.files.preview.truncated = truncated;
+      state.files.preview.dirty = false;
+      updateFileEditorDirtyBadge();
+
+      setText('file-preview-meta', `${data?.path || entry.path} · ${formatBytes(sizeBytes)}`);
+
+      const editor = $('input-file-editor');
+      if (editor) {
+        editor.value = content;
+        editor.readOnly = truncated;
+      }
+      if (truncEl) truncEl.hidden = !truncated;
+      if (loadingEl) loadingEl.hidden = true;
+      if (editorWrap) editorWrap.hidden = false;
+      if (saveBtn) {
+        saveBtn.hidden = truncated;
+        saveBtn.disabled = truncated;
+      }
+      if (hintEl) {
+        hintEl.textContent = truncated
+          ? 'Mode baca saja karena ukuran berkas terpotong'
+          : 'Tekan Ctrl+S untuk menyimpan perubahan';
+      }
+      if (editor && !truncated) {
+        window.setTimeout(() => editor.focus(), 40);
+      }
+    } catch (err) {
+      if (loadingEl) loadingEl.hidden = true;
+      if (editorWrap) editorWrap.hidden = false;
+      const editor = $('input-file-editor');
+      if (editor) {
+        editor.value = '';
+        editor.readOnly = true;
+      }
+      if (saveBtn) saveBtn.hidden = true;
+      showFormError(errEl, err.message || 'Gagal membaca isi berkas.');
+      showToast(err.message || 'Gagal membuka berkas.', 'error');
+    }
+  }
+
+  async function handleSaveFileEditor() {
+    const pv = state.files.preview;
+    if (!pv.open || pv.mode !== 'text' || pv.truncated || !pv.path) return;
+
+    const editor = $('input-file-editor');
+    const saveBtn = $('btn-file-editor-save');
+    const errEl = $('file-editor-error');
+    if (errEl) errEl.hidden = true;
+
+    const content = editor ? editor.value : '';
+    const origText = saveBtn ? saveBtn.textContent : '';
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Menyimpan...';
+    }
+
+    try {
+      const res = await apiRequest('/api/files/content', {
+        method: 'POST',
+        body: { path: pv.path, content },
+      });
+      pv.originalContent = content;
+      pv.dirty = false;
+      updateFileEditorDirtyBadge();
+      if (res?.size_bytes !== undefined) {
+        setText('file-preview-meta', `${pv.path} · ${formatBytes(res.size_bytes)}`);
+      }
+      showToast(res?.message || `Berkas "${pv.name}" berhasil disimpan.`, 'success');
+      fetchFiles(state.files.currentPath, false);
+    } catch (err) {
+      showFormError(errEl, err.message || 'Gagal menyimpan berkas.');
+      showToast(err.message || 'Gagal menyimpan berkas.', 'error');
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = origText;
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------------
      WebSocket Interactive Terminal (#view-terminal)
      ------------------------------------------------------------------------ */
   function setTerminalStatus(status, dotVariant) {
@@ -2249,6 +3279,8 @@
         fetchServices();
       } else if (state.activeView === 'hosting') {
         fetchHostingStatus(false);
+      } else if (state.activeView === 'files') {
+        fetchFiles(state.files.currentPath, false);
       } else if (state.activeView === 'terminal') {
         connectTerminal(true);
       } else if (state.activeView === 'maintenance') {
@@ -2307,6 +3339,150 @@
     $('btn-reset-caddyfile')?.addEventListener('click', handleResetCaddyfile);
     $('input-caddyfile')?.addEventListener('input', () => {
       state.caddyfileDirty = true;
+    });
+
+    // File Manager (#view-files) controls
+    $('btn-files-upload')?.addEventListener('click', () => {
+      const inp = $('input-files-upload');
+      if (inp) {
+        inp.value = '';
+        inp.click();
+      }
+    });
+    $('input-files-upload')?.addEventListener('change', (e) => {
+      const files = e.currentTarget.files;
+      if (files && files.length > 0) {
+        uploadFiles(files);
+      }
+      e.currentTarget.value = '';
+    });
+    $('btn-files-upload-cancel')?.addEventListener('click', () => {
+      if (state.files.uploadXhr) {
+        state.files.uploadXhr.abort();
+      }
+    });
+    $('btn-files-mkdir')?.addEventListener('click', openMkdirModal);
+    $('btn-files-newfile')?.addEventListener('click', openNewFileModal);
+    $('btn-files-refresh')?.addEventListener('click', () => fetchFiles(state.files.currentPath, false));
+    $('btn-files-up')?.addEventListener('click', () => {
+      if (state.files.parent !== null && state.files.parent !== undefined) {
+        fetchFiles(state.files.parent, true);
+      } else if (state.files.currentPath) {
+        fetchFiles(parentRelPath(state.files.currentPath), true);
+      }
+    });
+    document.querySelectorAll('.files-chip[data-path]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        fetchFiles(chip.dataset.path || '', true);
+      });
+    });
+    $('input-files-search')?.addEventListener('input', (e) => {
+      state.files.searchQuery = e.currentTarget.value || '';
+      renderFilesTable();
+    });
+    $('select-files-sort')?.addEventListener('change', (e) => {
+      state.files.sortBy = e.currentTarget.value || 'name_asc';
+      renderFilesTable();
+    });
+    $('checkbox-files-all')?.addEventListener('change', (e) => {
+      handleSelectAllFiles(Boolean(e.currentTarget.checked));
+    });
+    $('checkbox-files-all-mobile')?.addEventListener('change', (e) => {
+      handleSelectAllFiles(Boolean(e.currentTarget.checked));
+    });
+    $('btn-files-delete-selected')?.addEventListener('click', () => {
+      const paths = Array.from(state.files.selectedPaths);
+      if (paths.length > 0) openFileDeleteModal(paths);
+    });
+
+    // Drag & drop upload across window / Files panel when Files view is active
+    window.addEventListener('dragenter', (e) => {
+      if (state.activeView !== 'files' || isAnyFileModalOpen()) return;
+      if (!dataTransferHasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      state.files.dragDepth += 1;
+      setFilesDropOverlay(true);
+    });
+    window.addEventListener('dragover', (e) => {
+      if (state.activeView !== 'files' || isAnyFileModalOpen()) return;
+      if (!dataTransferHasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      setFilesDropOverlay(true);
+    });
+    window.addEventListener('dragleave', (e) => {
+      if (state.activeView !== 'files') return;
+      if (!dataTransferHasFiles(e.dataTransfer)) return;
+      state.files.dragDepth = Math.max(0, state.files.dragDepth - 1);
+      if (state.files.dragDepth === 0) {
+        setFilesDropOverlay(false);
+      }
+    });
+    window.addEventListener('drop', (e) => {
+      if (state.activeView !== 'files' || isAnyFileModalOpen()) return;
+      if (!dataTransferHasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      state.files.dragDepth = 0;
+      setFilesDropOverlay(false);
+      const dropped = e.dataTransfer?.files;
+      if (dropped && dropped.length > 0) {
+        uploadFiles(dropped);
+      }
+    });
+    window.addEventListener('dragend', () => {
+      state.files.dragDepth = 0;
+      setFilesDropOverlay(false);
+    });
+
+    // File Manager Modals
+    $('form-file-mkdir')?.addEventListener('submit', handleMkdirSubmit);
+    $('btn-close-mkdir')?.addEventListener('click', closeMkdirModal);
+    $('btn-cancel-mkdir')?.addEventListener('click', closeMkdirModal);
+    $('modal-file-mkdir')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeMkdirModal();
+    });
+
+    $('form-file-new')?.addEventListener('submit', handleNewFileSubmit);
+    $('btn-close-newfile')?.addEventListener('click', closeNewFileModal);
+    $('btn-cancel-newfile')?.addEventListener('click', closeNewFileModal);
+    $('modal-file-new')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeNewFileModal();
+    });
+
+    $('form-file-rename')?.addEventListener('submit', handleRenameSubmit);
+    $('btn-close-rename')?.addEventListener('click', closeRenameModal);
+    $('btn-cancel-rename')?.addEventListener('click', closeRenameModal);
+    $('modal-file-rename')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeRenameModal();
+    });
+
+    $('btn-close-file-delete')?.addEventListener('click', closeFileDeleteModal);
+    $('btn-cancel-file-delete')?.addEventListener('click', closeFileDeleteModal);
+    $('btn-confirm-file-delete')?.addEventListener('click', handleConfirmFileDelete);
+    $('modal-file-delete')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeFileDeleteModal();
+    });
+
+    $('btn-close-file-preview')?.addEventListener('click', closeFilePreviewModal);
+    $('btn-close-file-preview-footer')?.addEventListener('click', closeFilePreviewModal);
+    $('btn-file-editor-save')?.addEventListener('click', handleSaveFileEditor);
+    $('modal-file-preview')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeFilePreviewModal();
+    });
+    $('input-file-editor')?.addEventListener('input', (e) => {
+      state.files.preview.dirty = e.currentTarget.value !== state.files.preview.originalContent;
+      updateFileEditorDirtyBadge();
+    });
+    $('img-file-preview')?.addEventListener('error', () => {
+      if (!state.files.preview.open || state.files.preview.mode !== 'image') return;
+      const img = $('img-file-preview');
+      const errEl = $('file-image-error');
+      if (img) img.hidden = true;
+      if (errEl) errEl.hidden = false;
+    });
+    $('img-file-preview')?.addEventListener('load', () => {
+      const errEl = $('file-image-error');
+      if (errEl) errEl.hidden = true;
     });
 
     // WebSocket Terminal controls
@@ -2379,12 +3555,24 @@
       if (e.target === e.currentTarget) closeRebootModal();
     });
 
-    // Global keyboard Escape closes non-auth modals
+    // Global keyboard shortcuts (Escape closes non-auth modals, Ctrl+S saves text editor)
     document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        if (state.files.preview.open && state.files.preview.mode === 'text' && !state.files.preview.truncated) {
+          e.preventDefault();
+          handleSaveFileEditor();
+          return;
+        }
+      }
       if (e.key === 'Escape') {
         closeOutputModal();
         closeUpdateModal();
         closeRebootModal();
+        closeMkdirModal();
+        closeNewFileModal();
+        closeRenameModal();
+        closeFileDeleteModal();
+        closeFilePreviewModal();
       }
     });
 

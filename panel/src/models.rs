@@ -296,6 +296,99 @@ pub struct CaddyfileRequest {
     pub content: String,
 }
 
+fn deserialize_bool_lenient<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct LenientBoolVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for LenientBoolVisitor {
+        type Value = bool;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a boolean or string like 'true', 'false', '1', '0'")
+        }
+
+        fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+            Ok(v)
+        }
+
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(v != 0)
+        }
+
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(v != 0)
+        }
+
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => Ok(true),
+                "" | "0" | "false" | "no" | "off" => Ok(false),
+                _ => Err(E::custom(format!("nilai boolean tidak valid: '{v}'"))),
+            }
+        }
+    }
+
+    deserializer.deserialize_any(LenientBoolVisitor)
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct FilesListQuery {
+    #[serde(default)]
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct FilesUploadQuery {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default, deserialize_with = "deserialize_bool_lenient")]
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FilesDownloadQuery {
+    pub path: String,
+    #[serde(default, deserialize_with = "deserialize_bool_lenient")]
+    pub inline: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FilesPathQuery {
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FileContentSaveRequest {
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FileMkdirRequest {
+    #[serde(default)]
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FileRenameRequest {
+    pub path: String,
+    #[serde(default)]
+    pub new_name: Option<String>,
+    #[serde(default)]
+    pub dest_dir: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FileDeleteRequest {
+    pub paths: Vec<String>,
+}
+
 // ---------------------------------------------------------------------------
 // Response Payloads
 // ---------------------------------------------------------------------------
@@ -599,6 +692,83 @@ pub struct UpdateApplyResponse {
     pub ok: bool,
     pub output: String,
     pub restarting: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileBreadcrumb {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+    pub modified: String,
+    pub extension: String,
+    pub is_text: bool,
+    pub is_image: bool,
+    pub permissions: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilesListResponse {
+    pub root_label: String,
+    pub path: String,
+    pub parent: Option<String>,
+    pub breadcrumbs: Vec<FileBreadcrumb>,
+    pub total_dirs: usize,
+    pub total_files: usize,
+    pub total_size_bytes: u64,
+    pub max_upload_mb: u64,
+    pub entries: Vec<FileEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UploadedFileInfo {
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilesUploadResponse {
+    pub ok: bool,
+    pub uploaded: Vec<UploadedFileInfo>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileContentResponse {
+    pub path: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub content: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileContentSaveResponse {
+    pub ok: bool,
+    pub path: String,
+    pub size_bytes: u64,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileOpResponse {
+    pub ok: bool,
+    pub path: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilesDeleteResponse {
+    pub ok: bool,
+    pub deleted: usize,
+    pub message: String,
 }
 
 #[cfg(test)]

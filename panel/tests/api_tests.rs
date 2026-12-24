@@ -1077,3 +1077,805 @@ async fn test_login_rate_limiting_and_csrf_protection() {
 
     std::env::remove_var("POCO_PANEL_PASSWORD");
 }
+
+// ---------------------------------------------------------------------------
+// File Manager ("Berkas") v2.1.0 Integration & Security Tests
+// ---------------------------------------------------------------------------
+
+async fn send_multipart(
+    app: &axum::Router,
+    uri: &str,
+    boundary: &str,
+    parts: &[(&str, &str, &[u8])],
+    extra_headers: &[(&str, &str)],
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut payload = Vec::new();
+    for (field_name, filename, content) in parts {
+        payload.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        payload.extend_from_slice(
+            format!(
+                "Content-Disposition: form-data; name=\"{field_name}\"; filename=\"{filename}\"\r\n"
+            )
+            .as_bytes(),
+        );
+        payload.extend_from_slice(b"Content-Type: application/octet-stream\r\n\r\n");
+        payload.extend_from_slice(content);
+        payload.extend_from_slice(b"\r\n");
+    }
+    payload.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+
+    let mut builder = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        );
+    for (k, v) in extra_headers {
+        builder = builder.header(*k, *v);
+    }
+    let req = builder.body(Body::from(payload)).unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, headers, bytes)
+}
+
+#[tokio::test]
+async fn test_files_list_seeded_demo_and_sorting() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+    std::env::remove_var("POCO_PANEL_FILES_ROOT");
+    std::env::remove_var("POCO_PANEL_MAX_UPLOAD_MB");
+    let app = demo_app();
+
+    // 1. Root listing
+    let (st, _, body) = send_req(&app, Method::GET, "/api/files/list", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    let root = parse_json(&body);
+    assert_eq!(root["path"], "");
+    assert!(root["parent"].is_null());
+    assert_eq!(root["max_upload_mb"], 100);
+    assert!(root["root_label"].as_str().unwrap().contains("Demo"));
+    assert_eq!(root["breadcrumbs"].as_array().unwrap().len(), 1);
+    assert_eq!(root["breadcrumbs"][0]["path"], "");
+
+    let entries = root["entries"].as_array().unwrap();
+    let names: Vec<&str> = entries
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["backups", "notes", "scripts", "stacks", "www"]);
+    assert_eq!(root["total_dirs"], 5);
+    assert_eq!(root["total_files"], 0);
+
+    // 2. Nested directory listing & breadcrumbs
+    let (st, _, body) = send_req(
+        &app,
+        Method::GET,
+        "/api/files/list?path=stacks/homeserver",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let sub = parse_json(&body);
+    assert_eq!(sub["path"], "stacks/homeserver");
+    assert_eq!(sub["parent"], "stacks");
+    let crumbs = sub["breadcrumbs"].as_array().unwrap();
+    assert_eq!(crumbs.len(), 3);
+    assert_eq!(crumbs[1]["path"], "stacks");
+    assert_eq!(crumbs[2]["path"], "stacks/homeserver");
+
+    // Dirs first (caddy), then files (docker-compose.yml)
+    let sub_entries = sub["entries"].as_array().unwrap();
+    assert_eq!(sub_entries.len(), 2);
+    assert_eq!(sub_entries[0]["name"], "caddy");
+    assert_eq!(sub_entries[0]["is_dir"], true);
+    assert_eq!(sub_entries[1]["name"], "docker-compose.yml");
+    assert_eq!(sub_entries[1]["is_dir"], false);
+    assert_eq!(sub_entries[1]["is_text"], true);
+    assert_eq!(sub_entries[1]["is_image"], false);
+    assert_eq!(sub_entries[1]["extension"], "yml");
+    assert!(!sub_entries[1]["permissions"].as_str().unwrap().is_empty());
+
+    // 3. www directory verifies image vs HTML flags
+    let (st, _, body) = send_req(&app, Method::GET, "/api/files/list?path=www", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    let www = parse_json(&body);
+    let www_entries = www["entries"].as_array().unwrap();
+    let index = www_entries.iter().find(|e| e["name"] == "index.html").unwrap();
+    let logo = www_entries.iter().find(|e| e["name"] == "logo.png").unwrap();
+    assert_eq!(index["is_text"], true);
+    assert_eq!(index["is_image"], false);
+    assert_eq!(logo["is_text"], false);
+    assert_eq!(logo["is_image"], true);
+}
+
+#[tokio::test]
+async fn test_files_upload_single_multi_subfolder_and_overwrite() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+    std::env::remove_var("POCO_PANEL_FILES_ROOT");
+    let app = demo_app();
+
+    // 1. Single file upload via `file` field
+    let (st, _, body) = send_multipart(
+        &app,
+        "/api/files/upload?path=notes&overwrite=false",
+        "BOUND1",
+        &[("file", "hello.txt", b"Halo POCO F4!")],
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let u1 = parse_json(&body);
+    assert_eq!(u1["ok"], true);
+    assert_eq!(u1["uploaded"].as_array().unwrap().len(), 1);
+    assert_eq!(u1["uploaded"][0]["name"], "hello.txt");
+    assert_eq!(u1["uploaded"][0]["path"], "notes/hello.txt");
+    assert_eq!(u1["uploaded"][0]["size_bytes"], b"Halo POCO F4!".len());
+
+    // 2. Duplicate upload with overwrite=false auto-suffixes ` (1)`
+    let (st, _, body) = send_multipart(
+        &app,
+        "/api/files/upload?path=notes&overwrite=false",
+        "BOUND2",
+        &[("files", "hello.txt", b"Versi kedua")],
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let u2 = parse_json(&body);
+    assert_eq!(u2["uploaded"][0]["name"], "hello (1).txt");
+    assert_eq!(u2["uploaded"][0]["path"], "notes/hello (1).txt");
+
+    // 3. Duplicate upload with overwrite=true replaces existing content
+    let (st, _, body) = send_multipart(
+        &app,
+        "/api/files/upload?path=notes&overwrite=true",
+        "BOUND3",
+        &[("files", "hello.txt", b"Ditimpakan!")],
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&body)["uploaded"][0]["name"], "hello.txt");
+    let (st, _, content_body) = send_req(
+        &app,
+        Method::GET,
+        "/api/files/content?path=notes/hello.txt",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&content_body)["content"], "Ditimpakan!");
+
+    // 4. Multi-file upload + folder drag-and-drop relative subpath
+    let (st, _, body) = send_multipart(
+        &app,
+        "/api/files/upload?path=notes&overwrite=true",
+        "BOUND4",
+        &[
+            ("files", "alpha.md", b"# Alpha"),
+            ("files", "nested/sub/beta.md", b"# Beta"),
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let multi = parse_json(&body);
+    assert_eq!(multi["uploaded"].as_array().unwrap().len(), 2);
+    assert_eq!(multi["uploaded"][0]["path"], "notes/alpha.md");
+    assert_eq!(multi["uploaded"][1]["path"], "notes/nested/sub/beta.md");
+
+    // 5. Upload traversal filename blocked with 400
+    let (st, _, _) = send_multipart(
+        &app,
+        "/api/files/upload?path=notes&overwrite=true",
+        "BOUND5",
+        &[("files", "../../escape.txt", b"evil")],
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_files_download_attachment_and_inline_xss_guard() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+    std::env::remove_var("POCO_PANEL_FILES_ROOT");
+    let app = demo_app();
+
+    // 1. Safe raster PNG with inline=1 -> Content-Disposition: inline + image/png + nosniff
+    let (st, headers, bytes) = send_req(
+        &app,
+        Method::GET,
+        "/api/files/download?path=www/logo.png&inline=1",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "image/png");
+    assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
+    let cd = headers
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(cd.starts_with("inline;"), "expected inline, got {cd}");
+    assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    // 2. Safe raster PNG with inline=0 -> Content-Disposition: attachment
+    let (st, headers, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/files/download?path=www/logo.png&inline=0",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let cd = headers
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(cd.starts_with("attachment;"), "expected attachment, got {cd}");
+
+    // 3. HTML with inline=1 MUST be forced to attachment (stored XSS prevention)
+    let (st, headers, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/files/download?path=www/index.html&inline=1",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
+    let cd = headers
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        cd.starts_with("attachment;"),
+        "HTML must force attachment even with inline=1, got {cd}"
+    );
+
+    // 4. SVG with inline=1 MUST also be forced to attachment
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/content",
+        Some(json!({
+            "path": "www/xss.svg",
+            "content": "<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, headers, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/files/download?path=www/xss.svg&inline=1",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let cd = headers
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        cd.starts_with("attachment;"),
+        "SVG must force attachment even with inline=1, got {cd}"
+    );
+
+    // 5. Binary tar.gz with inline=1 MUST force attachment
+    let (st, headers, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/files/download?path=backups/poco-backup-2026-12-24.tar.gz&inline=1",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let cd = headers
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(cd.starts_with("attachment;"), "binary archive must force attachment, got {cd}");
+}
+
+#[tokio::test]
+async fn test_files_content_mkdir_rename_move_and_delete() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+    std::env::remove_var("POCO_PANEL_FILES_ROOT");
+    let app = demo_app();
+
+    // 1. Read existing text file
+    let (st, _, body) = send_req(
+        &app,
+        Method::GET,
+        "/api/files/content?path=notes/catatan-server.md",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let c = parse_json(&body);
+    assert_eq!(c["name"], "catatan-server.md");
+    assert_eq!(c["truncated"], false);
+    assert!(c["content"].as_str().unwrap().contains("POCO F4"));
+
+    // 2. Binary file rejected by UTF-8 content endpoint
+    let (st, _, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/files/content?path=backups/poco-backup-2026-12-24.tar.gz",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 3. Create new folder via mkdir
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/mkdir",
+        Some(json!({ "path": "notes", "name": "arsip" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&body)["path"], "notes/arsip");
+
+    // Duplicate mkdir returns 409 Conflict
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/mkdir",
+        Some(json!({ "path": "notes", "name": "arsip" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // 4. Create & update text file atomically via POST /api/files/content
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/content",
+        Some(json!({ "path": "notes/baru.txt", "content": "Isi awal\nBaris 2" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&body)["ok"], true);
+    assert_eq!(parse_json(&body)["size_bytes"], 16);
+
+    // Oversized text (> 512 KiB) rejected with 400
+    let huge = "x".repeat(512 * 1024 + 1);
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/content",
+        Some(json!({ "path": "notes/huge.txt", "content": huge })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 5. Rename in place
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/rename",
+        Some(json!({ "path": "notes/baru.txt", "new_name": "catatan-baru.txt" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&body)["path"], "notes/catatan-baru.txt");
+
+    // 6. Move into subfolder (dest_dir)
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/rename",
+        Some(json!({ "path": "notes/catatan-baru.txt", "dest_dir": "notes/arsip" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&body)["path"], "notes/arsip/catatan-baru.txt");
+
+    // Moving a folder into itself rejected with 400
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/rename",
+        Some(json!({ "path": "notes", "dest_dir": "notes/arsip" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Renaming root "" rejected with 403
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/rename",
+        Some(json!({ "path": "", "new_name": "hacked" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 7. Delete file and folder recursively
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/delete",
+        Some(json!({ "paths": ["notes/arsip"] })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&body)["deleted"], 1);
+
+    // Deleting root "" rejected with 403
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/delete",
+        Some(json!({ "paths": [""] })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn test_files_traversal_symlink_escape_and_sensitive_paths_blocked() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+
+    let sandbox = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    let secret_outside = outside.path().join("outside-secret.txt");
+    std::fs::write(&secret_outside, "TOP_SECRET_OUTSIDE_DATA").unwrap();
+
+    // Seed protected sensitive files inside sandbox
+    std::fs::create_dir_all(sandbox.path().join(".config")).unwrap();
+    std::fs::write(
+        sandbox.path().join(".config/poco-panel.env"),
+        "POCO_PANEL_PASSWORD=super-secret\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(sandbox.path().join(".ssh")).unwrap();
+    std::fs::write(sandbox.path().join(".ssh/id_ed25519"), "PRIVATE KEY").unwrap();
+    std::fs::write(sandbox.path().join(".ssh/authorized_keys"), "ssh-ed25519 AAA").unwrap();
+    std::fs::write(sandbox.path().join("safe.txt"), "hello").unwrap();
+
+    // Create escaping symlink + symlink pointing at sensitive env file
+    std::os::unix::fs::symlink(&secret_outside, sandbox.path().join("escape_link.txt")).unwrap();
+    std::os::unix::fs::symlink(
+        sandbox.path().join(".config/poco-panel.env"),
+        sandbox.path().join("env_alias.txt"),
+    )
+    .unwrap();
+
+    std::env::set_var("POCO_PANEL_FILES_ROOT", sandbox.path());
+    let app = demo_app();
+
+    // 1. Listing hides escaping & sensitive symlinks
+    let (st, _, body) = send_req(&app, Method::GET, "/api/files/list", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    let names: Vec<String> = parse_json(&body)["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(names.contains(&"safe.txt".to_string()));
+    assert!(!names.contains(&"escape_link.txt".to_string()));
+    assert!(!names.contains(&"env_alias.txt".to_string()));
+
+    // 2. Path traversal attempts blocked (400)
+    for bad_path in ["..", "../outside-secret.txt", "/etc/passwd", "a/../../etc/passwd"] {
+        let encoded = bad_path.replace('/', "%2F");
+        let (st, _, _) = send_req(
+            &app,
+            Method::GET,
+            &format!("/api/files/list?path={encoded}"),
+            None,
+            &[],
+        )
+        .await;
+        assert!(
+            st == StatusCode::BAD_REQUEST || st == StatusCode::FORBIDDEN,
+            "traversal list '{bad_path}' should be 400/403, got {st}"
+        );
+
+        let (st, _, _) = send_req(
+            &app,
+            Method::GET,
+            &format!("/api/files/content?path={encoded}"),
+            None,
+            &[],
+        )
+        .await;
+        assert!(
+            st == StatusCode::BAD_REQUEST || st == StatusCode::FORBIDDEN,
+            "traversal content '{bad_path}' should be 400/403, got {st}"
+        );
+    }
+
+    // 3. Symlink escape blocked (403) across read/download/write/rename/delete
+    for uri in [
+        "/api/files/content?path=escape_link.txt",
+        "/api/files/download?path=escape_link.txt",
+        "/api/files/content?path=env_alias.txt",
+        "/api/files/download?path=env_alias.txt",
+    ] {
+        let (st, _, _) = send_req(&app, Method::GET, uri, None, &[]).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{uri} must be 403");
+    }
+
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/content",
+        Some(json!({ "path": "escape_link.txt", "content": "overwrite" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(
+        std::fs::read_to_string(&secret_outside).unwrap(),
+        "TOP_SECRET_OUTSIDE_DATA"
+    );
+
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/delete",
+        Some(json!({ "paths": ["escape_link.txt"] })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(secret_outside.exists());
+
+    // 4. Sensitive paths blocked (403) across read, download, overwrite, rename, delete
+    for sensitive in [
+        ".config/poco-panel.env",
+        ".ssh/id_ed25519",
+        ".ssh/authorized_keys",
+    ] {
+        let (st, _, _) = send_req(
+            &app,
+            Method::GET,
+            &format!("/api/files/content?path={sensitive}"),
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "read {sensitive} must be 403");
+
+        let (st, _, _) = send_req(
+            &app,
+            Method::GET,
+            &format!("/api/files/download?path={sensitive}"),
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "download {sensitive} must be 403");
+
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            "/api/files/content",
+            Some(json!({ "path": sensitive, "content": "pwned" })),
+            &[],
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "write {sensitive} must be 403");
+
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            "/api/files/rename",
+            Some(json!({ "path": sensitive, "new_name": "stolen.txt" })),
+            &[],
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "rename {sensitive} must be 403");
+
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            "/api/files/delete",
+            Some(json!({ "paths": [sensitive] })),
+            &[],
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "delete {sensitive} must be 403");
+    }
+
+    // 5. Deleting/renaming `.config` or `.ssh` containing protected files is also blocked (403)
+    for dir in [".config", ".ssh"] {
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            "/api/files/rename",
+            Some(json!({ "path": dir, "new_name": "renamed_dir" })),
+            &[],
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "renaming {dir} must be 403");
+
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            "/api/files/delete",
+            Some(json!({ "paths": ["safe.txt", dir] })),
+            &[],
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "batch delete containing {dir} must be 403");
+        // Atomic validation ensures safe.txt was NOT deleted when batch failed
+        assert!(sandbox.path().join("safe.txt").exists());
+    }
+
+    std::env::remove_var("POCO_PANEL_FILES_ROOT");
+}
+
+#[tokio::test]
+async fn test_files_auth_and_csrf_enforcement() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::set_var("POCO_PANEL_PASSWORD", "files-secret-pass");
+    std::env::remove_var("POCO_PANEL_FILES_ROOT");
+    let app = demo_app();
+
+    // 1. Unauthenticated GET & POST on /api/files/* blocked with 401
+    let (st, _, _) = send_req(&app, Method::GET, "/api/files/list", None, &[]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    let (st, _, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/files/download?path=notes/catatan-server.md",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/mkdir",
+        Some(json!({ "path": "", "name": "unauth" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // 2. Cross-site POST to /api/files/* blocked with 403 by CSRF guard
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/mkdir",
+        Some(json!({ "path": "", "name": "csrf" })),
+        &[
+            ("X-Panel-Token", "files-secret-pass"),
+            ("sec-fetch-site", "cross-site"),
+        ],
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _, _) = send_multipart(
+        &app,
+        "/api/files/upload?path=notes",
+        "CSRFBOUND",
+        &[("file", "csrf.txt", b"no")],
+        &[
+            ("X-Panel-Token", "files-secret-pass"),
+            ("host", "panel.example.com"),
+            ("origin", "https://evil.invalid"),
+        ],
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 3. Authenticated same-origin request succeeds
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/mkdir",
+        Some(json!({ "path": "", "name": "authorized-folder" })),
+        &[
+            ("X-Panel-Token", "files-secret-pass"),
+            ("sec-fetch-site", "same-origin"),
+        ],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+}
+
+#[tokio::test]
+async fn test_files_upload_limit_truncation_and_permission_preservation() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+
+    let sandbox = TempDir::new().unwrap();
+    // Create executable script (0755) and >512 KiB text file
+    let script = sandbox.path().join("run.sh");
+    std::fs::write(&script, "#!/usr/bin/env bash\necho old\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let big_text = "A".repeat(600 * 1024);
+    std::fs::write(sandbox.path().join("big.log"), &big_text).unwrap();
+
+    std::env::set_var("POCO_PANEL_FILES_ROOT", sandbox.path());
+    std::env::set_var("POCO_PANEL_MAX_UPLOAD_MB", "1");
+    let app = demo_app();
+
+    // 1. Reading >512 KiB text file returns truncated=true and exact 512 KiB content
+    let (st, _, body) =
+        send_req(&app, Method::GET, "/api/files/content?path=big.log", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    let parsed = parse_json(&body);
+    assert_eq!(parsed["truncated"], true);
+    assert_eq!(parsed["size_bytes"], 600 * 1024);
+    assert_eq!(parsed["content"].as_str().unwrap().len(), 512 * 1024);
+
+    // 2. Saving an existing executable script preserves 0755 mode
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/content",
+        Some(json!({ "path": "run.sh", "content": "#!/usr/bin/env bash\necho new\n" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let mode = std::fs::metadata(&script).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o755, "atomic save must preserve executable permissions");
+
+    // 3. Uploading >1 MiB when POCO_PANEL_MAX_UPLOAD_MB=1 returns 413 Payload Too Large
+    let oversized = vec![b'Z'; 1024 * 1024 + 16];
+    let (st, _, _) = send_multipart(
+        &app,
+        "/api/files/upload?path=&overwrite=true",
+        "LIMITBOUND",
+        &[("files", "too-big.bin", &oversized)],
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
+
+    std::env::remove_var("POCO_PANEL_FILES_ROOT");
+    std::env::remove_var("POCO_PANEL_MAX_UPLOAD_MB");
+}
+
+
