@@ -1878,4 +1878,1145 @@ async fn test_files_upload_limit_truncation_and_permission_preservation() {
     std::env::remove_var("POCO_PANEL_MAX_UPLOAD_MB");
 }
 
+// ---------------------------------------------------------------------------
+// POCO Panel v3.1.0 Integration & Security Tests
+// ---------------------------------------------------------------------------
+
+fn build_test_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let mut cur = Cursor::new(Vec::new());
+    {
+        let mut w = ZipWriter::new(&mut cur);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for (name, data) in entries {
+            if name.ends_with('/') {
+                w.add_directory(*name, opts).unwrap();
+            } else {
+                w.start_file(*name, opts).unwrap();
+                w.write_all(data).unwrap();
+            }
+        }
+        w.finish().unwrap();
+    }
+    cur.into_inner()
+}
+
+async fn send_multipart_mixed(
+    app: &axum::Router,
+    uri: &str,
+    boundary: &str,
+    text_fields: &[(&str, &str)],
+    file_parts: &[(&str, &str, &[u8])],
+    extra_headers: &[(&str, &str)],
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut payload = Vec::new();
+    for (k, v) in text_fields {
+        payload.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        payload.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes(),
+        );
+    }
+    for (field_name, filename, content) in file_parts {
+        payload.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        payload.extend_from_slice(
+            format!(
+                "Content-Disposition: form-data; name=\"{field_name}\"; filename=\"{filename}\"\r\n"
+            )
+            .as_bytes(),
+        );
+        payload.extend_from_slice(b"Content-Type: application/octet-stream\r\n\r\n");
+        payload.extend_from_slice(content);
+        payload.extend_from_slice(b"\r\n");
+    }
+    payload.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+
+    let mut builder = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        );
+    for (k, v) in extra_headers {
+        builder = builder.header(*k, *v);
+    }
+    let req = builder.body(Body::from(payload)).unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, headers, bytes)
+}
+
+#[tokio::test]
+async fn test_v31_metrics_history_7d_downsampling_and_persistence() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+    let app = demo_app();
+
+    let (st, _, body) =
+        send_req(&app, Method::GET, "/api/metrics/history?range=7d", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    let m7 = parse_json(&body);
+    assert_eq!(m7["range"], "7d");
+    let p7 = m7["points"].as_array().unwrap();
+    assert!(!p7.is_empty());
+    assert!(
+        p7.len() <= 168,
+        "7d points must be downsampled to <= 168, got {}",
+        p7.len()
+    );
+
+    // Verify 7d spans well beyond 24h (earliest point should be > 48h older than latest)
+    let first_ts = chrono::DateTime::parse_from_rfc3339(p7[0]["ts"].as_str().unwrap()).unwrap();
+    let last_ts =
+        chrono::DateTime::parse_from_rfc3339(p7.last().unwrap()["ts"].as_str().unwrap()).unwrap();
+    assert!(
+        (last_ts - first_ts).num_hours() >= 140,
+        "7d range should span ~7 days, got {} hours",
+        (last_ts - first_ts).num_hours()
+    );
+
+    // Verify disk persistence round-trip via MetricsStore::new_with_path
+    let td = TempDir::new().unwrap();
+    let hist_path = td.path().join("poco-metrics-history.json");
+    let store = poco_panel::metrics::MetricsStore::new_with_path(hist_path.clone());
+    for i in 0..6 {
+        store.record_point(poco_panel::models::MetricPoint {
+            ts: poco_panel::drivers::now_iso(),
+            cpu_percent: 10.0 + i as f64,
+            ram_percent: 32.0,
+            temp_c: 33.0,
+            battery_pct: 52,
+        });
+    }
+    let reloaded = poco_panel::metrics::MetricsStore::new_with_path(hist_path);
+    assert_eq!(reloaded.len(), 6);
+}
+
+#[tokio::test]
+async fn test_v31_events_bell_center_and_auto_recording() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+    let app = demo_app();
+
+    // 1. Seeded demo events (4 total, 1 unread)
+    let (st, _, body) = send_req(&app, Method::GET, "/api/events", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    let initial = parse_json(&body);
+    assert_eq!(initial["unread_count"], 1);
+    let evs = initial["events"].as_array().unwrap();
+    assert_eq!(evs.len(), 4);
+    assert_eq!(evs[0]["read"], false);
+
+    // 2. Actions automatically record events (service restart, backup, docker prune)
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/services/systemd/hermes-webui/restart",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, _) = send_req(&app, Method::POST, "/api/actions/backup-now", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/services/docker/prune",
+        Some(json!({ "confirm": true })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, body) = send_req(&app, Method::GET, "/api/events", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    let after = parse_json(&body);
+    assert_eq!(after["events"].as_array().unwrap().len(), 7);
+    assert_eq!(after["unread_count"], 4);
+
+    // 3. Mark single event read
+    let top_id = after["events"][0]["id"].as_str().unwrap().to_string();
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/events/read",
+        Some(json!({ "id": top_id })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&body)["ok"], true);
+    assert_eq!(parse_json(&body)["unread_count"], 3);
+
+    // 4. Mark all events read
+    let (st, _, body) = send_req(&app, Method::POST, "/api/events/read", Some(json!({})), &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&body)["unread_count"], 0);
+
+    // 5. Clear all events
+    let (st, _, body) = send_req(&app, Method::POST, "/api/events/clear", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&body)["ok"], true);
+
+    let (st, _, body) = send_req(&app, Method::GET, "/api/events", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&body)["events"].as_array().unwrap().len(), 0);
+    assert_eq!(parse_json(&body)["unread_count"], 0);
+}
+
+#[tokio::test]
+async fn test_v31_logs_sse_stream_and_download() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+    let app = demo_app();
+
+    // 1. Invalid source rejected on both download & stream
+    let (st, _, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/logs/download?source=../../etc/passwd&lines=10",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/logs/stream?source=invalid-src&lines=10",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 2. Valid log download
+    let (st, headers, bytes) = send_req(
+        &app,
+        Method::GET,
+        "/api/logs/download?source=9router&lines=50",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
+    let cd = headers
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(cd, "attachment; filename=\"9router.log\"");
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains("9Router"));
+
+    // 3. Live SSE stream over real TCP connection
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let req = format!(
+        "GET /api/logs/stream?source=9router&lines=5 HTTP/1.1\r\nHost: {addr}\r\nAccept: text/event-stream\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 2048];
+    let mut found_data = false;
+    for _ in 0..8 {
+        match tokio::time::timeout(std::time::Duration::from_secs(3), stream.read(&mut tmp)).await {
+            Ok(Ok(n)) if n > 0 => {
+                buf.extend_from_slice(&tmp[..n]);
+                let s = String::from_utf8_lossy(&buf);
+                if s.contains("data:") && s.contains("9Router") {
+                    found_data = true;
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    let response_text = String::from_utf8_lossy(&buf).to_string();
+    assert!(
+        response_text.starts_with("HTTP/1.1 200"),
+        "expected 200 OK SSE response, got:\n{response_text}"
+    );
+    assert!(
+        response_text.to_ascii_lowercase().contains("text/event-stream"),
+        "expected text/event-stream header, got:\n{response_text}"
+    );
+    assert!(
+        found_data,
+        "expected initial SSE data payload with 9Router logs, got:\n{response_text}"
+    );
+
+    // Verify SSE data line parses as JSON with `line` and `ts`
+    let data_line = response_text
+        .lines()
+        .find(|l| l.starts_with("data:"))
+        .expect("SSE data line")
+        .trim_start_matches("data:")
+        .trim();
+    let evt_json: Value = serde_json::from_str(data_line).expect("SSE JSON payload");
+    assert!(evt_json["line"].as_str().unwrap().contains("9Router"));
+    assert!(evt_json["ts"].as_str().unwrap().contains('T'));
+
+    drop(stream);
+    server.abort();
+}
+
+#[tokio::test]
+async fn test_v31_processes_and_cgroup_mem_safe() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+    let app = demo_app();
+
+    // 1. CPU sort
+    let (st, _, body) = send_req(&app, Method::GET, "/api/processes?sort=cpu", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    let cpu_res = parse_json(&body);
+    assert_eq!(cpu_res["sort"], "cpu");
+    let procs = cpu_res["processes"].as_array().unwrap();
+    assert_eq!(procs.len(), 10);
+    for w in procs.windows(2) {
+        assert!(
+            w[0]["cpu_percent"].as_f64().unwrap() >= w[1]["cpu_percent"].as_f64().unwrap(),
+            "CPU sort order violated"
+        );
+    }
+
+    // All 8 containers present & Kernel 4.19 memcg-safe
+    let containers = cpu_res["containers"].as_array().unwrap();
+    assert_eq!(containers.len(), 8);
+    let cnames: Vec<&str> = containers
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "9router",
+        "uptime-kuma",
+        "caddy",
+        "cloudflared",
+        "n8n",
+        "adguardhome",
+        "vaultwarden",
+        "stirling-pdf",
+    ] {
+        assert!(cnames.contains(&expected), "missing container {expected}");
+    }
+    for c in containers {
+        assert_eq!(c["mem_limit_bytes"], 0);
+        assert_eq!(c["cgroup_mem_safe"], true);
+    }
+
+    // 2. RAM sort
+    let (st, _, body) = send_req(&app, Method::GET, "/api/processes?sort=mem", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    let mem_res = parse_json(&body);
+    assert_eq!(mem_res["sort"], "mem");
+    let mem_procs = mem_res["processes"].as_array().unwrap();
+    for w in mem_procs.windows(2) {
+        assert!(
+            w[0]["mem_mb"].as_f64().unwrap() >= w[1]["mem_mb"].as_f64().unwrap(),
+            "RAM sort order violated"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_v31_files_compress_extract_and_zip_slip_guard() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+
+    let sandbox = TempDir::new().unwrap();
+    std::fs::create_dir_all(sandbox.path().join("notes")).unwrap();
+    std::fs::create_dir_all(sandbox.path().join(".config")).unwrap();
+    std::fs::create_dir_all(sandbox.path().join(".ssh")).unwrap();
+    std::fs::write(sandbox.path().join("notes/a.txt"), "Alpha content").unwrap();
+    std::fs::write(sandbox.path().join("notes/b.txt"), "Beta content").unwrap();
+    std::fs::write(
+        sandbox.path().join(".config/poco-panel.env"),
+        "POCO_PANEL_PASSWORD=secret\n",
+    )
+    .unwrap();
+    std::fs::write(sandbox.path().join(".ssh/id_ed25519"), "PRIVATE KEY").unwrap();
+
+    // Plant Zip-Slip & sensitive-target malicious archives
+    let evil_slip = build_test_zip(&[("../escaped.txt", b"hacked")]);
+    std::fs::write(sandbox.path().join("notes/zipslip.zip"), &evil_slip).unwrap();
+
+    let evil_sens = build_test_zip(&[(".ssh/authorized_keys", b"ssh-rsa attacker")]);
+    std::fs::write(sandbox.path().join("notes/sens.zip"), &evil_sens).unwrap();
+
+    std::env::set_var("POCO_PANEL_FILES_ROOT", sandbox.path());
+    let app = demo_app();
+
+    // 1. Compress valid files
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/compress",
+        Some(json!({
+            "paths": ["notes/a.txt", "notes/b.txt"],
+            "archive_name": "bundle.zip",
+            "dest_dir": "notes"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let comp = parse_json(&body);
+    assert_eq!(comp["ok"], true);
+    assert_eq!(comp["path"], "notes/bundle.zip");
+    assert_eq!(comp["file_count"], 2);
+    assert!(comp["size_bytes"].as_u64().unwrap() > 0);
+
+    // 2. Extract newly created ZIP into subfolder
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/extract",
+        Some(json!({
+            "path": "notes/bundle.zip",
+            "dest_dir": "notes/extracted"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let ext = parse_json(&body);
+    assert_eq!(ext["ok"], true);
+    assert_eq!(ext["dest_dir"], "notes/extracted");
+    assert_eq!(ext["extracted_files"], 2);
+    assert_eq!(
+        std::fs::read_to_string(sandbox.path().join("notes/extracted/a.txt")).unwrap(),
+        "Alpha content"
+    );
+    assert_eq!(
+        std::fs::read_to_string(sandbox.path().join("notes/extracted/b.txt")).unwrap(),
+        "Beta content"
+    );
+
+    // 3. Empty paths rejected (400)
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/compress",
+        Some(json!({ "paths": [] })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 4. Sensitive files & containers rejected from compression (403)
+    for bad in [".config/poco-panel.env", ".ssh/id_ed25519", ".ssh"] {
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            "/api/files/compress",
+            Some(json!({ "paths": [bad] })),
+            &[],
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "compress {bad} must be 403");
+    }
+
+    // 5. Zip-Slip archive rejected (400) and nothing written outside
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/extract",
+        Some(json!({ "path": "notes/zipslip.zip", "dest_dir": "notes" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(!sandbox.path().join("escaped.txt").exists());
+
+    // 6. Archive containing sensitive path rejected (403)
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/files/extract",
+        Some(json!({ "path": "notes/sens.zip", "dest_dir": "" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(!sandbox.path().join(".ssh/authorized_keys").exists());
+
+    std::env::remove_var("POCO_PANEL_FILES_ROOT");
+}
+
+#[tokio::test]
+async fn test_v31_backup_download_inspect_and_traversal_guard() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+    let app = demo_app();
+
+    let (_, _, list_body) = send_req(&app, Method::GET, "/api/backups", None, &[]).await;
+    let first_name = parse_json(&list_body)["backups"][0]["filename"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 1. Download returns valid GZIP tar.gz attachment + nosniff
+    let (st, headers, bytes) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/backups/{first_name}/download"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
+    let cd = headers
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(cd.starts_with("attachment;"), "got {cd}");
+    assert!(bytes.starts_with(&[0x1f, 0x8b]), "must be valid gzip magic");
+
+    // 2. Inspect lists realistic homelab snapshot contents
+    let (st, _, body) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/backups/{first_name}/inspect"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let insp = parse_json(&body);
+    assert_eq!(insp["filename"], first_name);
+    assert_eq!(insp["truncated"], false);
+    let paths: Vec<&str> = insp["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "9router/db.sqlite",
+        "vaultwarden/db.sqlite3",
+        "n8n/database.sqlite",
+        "adguard/AdGuardHome.yaml",
+        ".hermes/config.yaml",
+    ] {
+        assert!(paths.contains(&expected), "missing backup entry {expected}");
+    }
+
+    // 3. Missing backup -> 404
+    let (st, _, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/backups/nonexistent-2026.tar.gz/inspect",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // 4. Traversal & disallowed extension rejected (400)
+    for bad in [
+        "foo..bar.tar.gz",
+        "..%2Fetc%2Fpasswd",
+        "not-an-archive.sh",
+    ] {
+        let (st1, _, _) = send_req(
+            &app,
+            Method::GET,
+            &format!("/api/backups/{bad}/download"),
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(st1, StatusCode::BAD_REQUEST, "download {bad} should be 400");
+
+        let (st2, _, _) = send_req(
+            &app,
+            Method::GET,
+            &format!("/api/backups/{bad}/inspect"),
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(st2, StatusCode::BAD_REQUEST, "inspect {bad} should be 400");
+    }
+}
+
+#[tokio::test]
+async fn test_v31_cron_manager_crud_run_and_validation() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+    let app = demo_app();
+
+    // 1. Pre-seeded 4 real homelab cron jobs
+    let (st, _, body) = send_req(&app, Method::GET, "/api/cron", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    let list = parse_json(&body);
+    let jobs = list["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 4);
+    let scripts: Vec<&str> = jobs
+        .iter()
+        .map(|j| j["script_name"].as_str().unwrap())
+        .collect();
+    assert!(scripts.contains(&"backup-homeserver.sh"));
+    assert!(scripts.contains(&"battery-watchdog.sh"));
+    assert!(scripts.contains(&"obsidian-sync.sh"));
+    assert!(scripts.contains(&"docker-maintenance.sh"));
+
+    // 2. Invalid schedule / command rejected with 400
+    for bad_payload in [
+        json!({ "schedule": "* * *", "command": "echo hi" }),
+        json!({ "schedule": "0 3 * * ;id", "command": "echo hi" }),
+        json!({ "schedule": "*/5 * * * *\nid", "command": "echo hi" }),
+        json!({ "schedule": "*/5 * * * *", "command": "" }),
+        json!({ "schedule": "*/5 * * * *", "command": "echo ok\nrm -rf /" }),
+    ] {
+        let (st, _, _) = send_req(&app, Method::POST, "/api/cron", Some(bad_payload), &[]).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+
+    // 3. Add new cron job
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/cron",
+        Some(json!({
+            "schedule": "*/30 * * * *",
+            "command": "/home/server/scripts/health-ping.sh",
+            "enabled": true
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let created = parse_json(&body);
+    assert_eq!(created["ok"], true);
+    assert_eq!(created["job"]["human_label"], "Tiap 30 menit");
+    assert_eq!(created["job"]["script_name"], "health-ping.sh");
+    let job_id = created["job"]["id"].as_str().unwrap().to_string();
+
+    // 4. Toggle disabled then re-enabled
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/cron/{job_id}/toggle"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&body)["job"]["enabled"], false);
+
+    // 5. Update schedule & command
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/cron/{job_id}/update"),
+        Some(json!({
+            "schedule": "0 5 * * *",
+            "command": "/home/server/scripts/health-ping-v2.sh",
+            "enabled": true
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let updated = parse_json(&body);
+    assert_eq!(updated["job"]["human_label"], "Harian 05:00");
+    assert_eq!(updated["job"]["enabled"], true);
+    let updated_id = updated["job"]["id"].as_str().unwrap().to_string();
+
+    // 6. Run existing job manually
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/cron/{updated_id}/run"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let run = parse_json(&body);
+    assert_eq!(run["ok"], true);
+    assert_eq!(run["exit_code"], 0);
+    assert!(run["output"].as_str().unwrap().contains("health-ping-v2.sh"));
+
+    // 7. Delete job & verify 404 afterwards
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/cron/{updated_id}/delete"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&body)["ok"], true);
+
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/cron/{updated_id}/run"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_v31_docker_update_and_prune_confirmation() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+    let app = demo_app();
+
+    // 1. Update requires confirm: true
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/services/docker/9router/update",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/services/docker/9router/update",
+        Some(json!({ "confirm": false })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 2. Non-allowlisted container rejected
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/services/docker/untrusted-container/update",
+        Some(json!({ "confirm": true })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 3. Valid allowlisted update succeeds
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/services/docker/9router/update",
+        Some(json!({ "confirm": true })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let upd = parse_json(&body);
+    assert_eq!(upd["ok"], true);
+    assert_eq!(upd["name"], "9router");
+    assert!(!upd["output"].as_str().unwrap().is_empty());
+
+    // 4. Existing restart route still works alongside /update
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/services/docker/9router/restart",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 5. Docker prune requires confirm: true
+    let (st, _, _) = send_req(&app, Method::POST, "/api/services/docker/prune", None, &[]).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/services/docker/prune",
+        Some(json!({ "confirm": true })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let pr = parse_json(&body);
+    assert_eq!(pr["ok"], true);
+    assert!(!pr["reclaimed"].as_str().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn test_v31_network_ports_and_auth_sessions_management() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::set_var("POCO_PANEL_PASSWORD", "sessions-secret-31");
+    let app = demo_app();
+
+    // 1. Protected endpoints require auth
+    let (st, _, _) = send_req(&app, Method::GET, "/api/network/ports", None, &[]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _, _) = send_req(&app, Method::GET, "/api/auth/sessions", None, &[]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // 2. Failed login attempt recorded in audit
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        Some(json!({ "password": "wrong" })),
+        &[
+            ("cf-connecting-ip", "198.51.100.7"),
+            ("user-agent", "BadBot/1.0"),
+        ],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // 3. Create two distinct sessions
+    let (st1, h1, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        Some(json!({ "password": "sessions-secret-31" })),
+        &[
+            ("cf-connecting-ip", "100.88.42.10"),
+            ("user-agent", "DesktopBrowser/1.0"),
+        ],
+    )
+    .await;
+    assert_eq!(st1, StatusCode::OK);
+    let cookie1 = h1
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let raw_token1 = cookie1.split('=').nth(1).unwrap().to_string();
+
+    let (st2, h2, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        Some(json!({ "password": "sessions-secret-31" })),
+        &[
+            ("cf-connecting-ip", "100.88.42.20"),
+            ("user-agent", "MobilePWA/1.0"),
+        ],
+    )
+    .await;
+    assert_eq!(st2, StatusCode::OK);
+    let cookie2 = h2
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let raw_token2 = cookie2.split('=').nth(1).unwrap().to_string();
+
+    // 4. Inspect active network ports
+    let (st, _, body) = send_req(
+        &app,
+        Method::GET,
+        "/api/network/ports",
+        None,
+        &[("cookie", &cookie1)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let ports_json = parse_json(&body);
+    let ports = ports_json["ports"].as_array().unwrap();
+    assert!(!ports.is_empty());
+    for w in ports.windows(2) {
+        assert!(w[0]["port"].as_u64().unwrap() <= w[1]["port"].as_u64().unwrap());
+    }
+    assert!(ports
+        .iter()
+        .any(|p| p["port"] == 7777 && p["known_service"] == "POCO Panel" && p["exposure"] == "local"));
+    assert!(ports
+        .iter()
+        .any(|p| p["port"] == 2222 && p["exposure"] == "lan"));
+
+    // 5. Inspect sessions & audit log — MUST NEVER leak raw 64-hex tokens
+    let (st, _, body) = send_req(
+        &app,
+        Method::GET,
+        "/api/auth/sessions",
+        None,
+        &[("cookie", &cookie1)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let body_str = String::from_utf8_lossy(&body);
+    assert!(!body_str.contains(&raw_token1), "session token 1 leaked!");
+    assert!(!body_str.contains(&raw_token2), "session token 2 leaked!");
+
+    let sess_json = parse_json(&body);
+    assert_eq!(sess_json["auth_required"], true);
+    let cur_id = sess_json["current_session_id"].as_str().unwrap().to_string();
+    assert_eq!(cur_id.len(), 8);
+    let sessions = sess_json["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0]["current"], true);
+    assert_eq!(sessions[0]["id"], cur_id);
+
+    let audit = sess_json["recent_logins"].as_array().unwrap();
+    assert_eq!(audit.len(), 3);
+    assert!(audit.iter().any(|a| a["ok"] == false && a["ip"] == "198.51.100.7"));
+    assert!(audit.iter().any(|a| a["ok"] == true && a["ip"] == "100.88.42.10"));
+
+    // 6. Revoke session 2 by ID -> cookie2 invalidated, cookie1 stays valid
+    let other_id = sessions
+        .iter()
+        .find(|s| s["current"] == false)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/auth/sessions/{other_id}/revoke"),
+        None,
+        &[("cookie", &cookie1)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&body)["ok"], true);
+
+    let (st, _, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/overview",
+        None,
+        &[("cookie", &cookie2)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Unknown session ID -> 404
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/auth/sessions/deadbeef/revoke",
+        None,
+        &[("cookie", &cookie1)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // 7. Create session 3, revoke-all with keep_current=true -> revokes session 3 only
+    let (_, h3, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        Some(json!({ "password": "sessions-secret-31" })),
+        &[("cf-connecting-ip", "100.88.42.30")],
+    )
+    .await;
+    let cookie3 = h3
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/auth/sessions/revoke-all",
+        Some(json!({ "keep_current": true })),
+        &[("cookie", &cookie1)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&body)["revoked"], 1);
+
+    let (st, _, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/overview",
+        None,
+        &[("cookie", &cookie3)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/overview",
+        None,
+        &[("cookie", &cookie1)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 8. Revoke-all with keep_current=false revokes current session too
+    let (st, _, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/auth/sessions/revoke-all",
+        Some(json!({ "keep_current": false })),
+        &[("cookie", &cookie1)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&body)["revoked"], 1);
+
+    let (st, _, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/overview",
+        None,
+        &[("cookie", &cookie1)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+}
+
+#[tokio::test]
+async fn test_v31_hosting_static_site_deploy_wizard() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+    let app = demo_app();
+
+    // 1. Valid ZIP with nested `dist/` folder flattens automatically & updates Caddyfile with SPA try_files
+    let site_zip = build_test_zip(&[
+        ("dist/", b""),
+        ("dist/index.html", b"<!doctype html><h1>My SPA</h1>"),
+        ("dist/assets/app.js", b"console.log('poco')"),
+    ]);
+
+    let (st, _, body) = send_multipart_mixed(
+        &app,
+        "/api/hosting/sites/deploy",
+        "SITEBOUND1",
+        &[
+            ("name", "my-spa"),
+            ("hostname", "spa.example.com"),
+            ("spa", "true"),
+        ],
+        &[("file", "build.zip", &site_zip)],
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let dep = parse_json(&body);
+    assert_eq!(dep["ok"], true);
+    assert_eq!(dep["site_name"], "my-spa");
+    assert_eq!(dep["hostname"], "spa.example.com");
+    assert_eq!(dep["spa"], true);
+    assert_eq!(dep["extracted_files"], 2);
+    assert_eq!(dep["caddy_reloaded"], true);
+    assert!(dep["cloudflare_hint"]
+        .as_str()
+        .unwrap()
+        .contains("spa.example.com"));
+
+    // Verify hosting status reflects new site + Caddyfile SPA block
+    let (st, _, status_body) = send_req(&app, Method::GET, "/api/hosting/status", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    let hst = parse_json(&status_body);
+    let cf = hst["caddyfile"].as_str().unwrap();
+    assert!(cf.contains("http://spa.example.com {"));
+    assert!(cf.contains("/srv/sites/my-spa"));
+    assert!(cf.contains("try_files {path} /index.html"));
+    assert!(hst["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["name"] == "my-spa" && s["files_count"] == 2));
+
+    // 2. Single HTML deploy without hostname skips Caddyfile reload
+    let (st, _, body) = send_multipart_mixed(
+        &app,
+        "/api/hosting/sites/deploy",
+        "SITEBOUND2",
+        &[("name", "landing-page"), ("hostname", ""), ("spa", "false")],
+        &[("file", "index.html", b"<h1>Halo</h1>")],
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let dep2 = parse_json(&body);
+    assert_eq!(dep2["ok"], true);
+    assert_eq!(dep2["extracted_files"], 1);
+    assert_eq!(dep2["caddy_reloaded"], false);
+
+    // 3. Invalid slug rejected (400)
+    for bad_slug in ["Bad_Slug", "-leading-dash", "../escape"] {
+        let (st, _, _) = send_multipart_mixed(
+            &app,
+            "/api/hosting/sites/deploy",
+            "SITEBOUND3",
+            &[("name", bad_slug), ("hostname", ""), ("spa", "false")],
+            &[("file", "index.html", b"<h1>No</h1>")],
+            &[],
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "slug {bad_slug} must be 400");
+    }
+
+    // 4. Invalid hostname rejected (400)
+    for bad_host in ["not-a-domain", "evil.com:7777", "evil.com { reverse_proxy :7777"] {
+        let (st, _, _) = send_multipart_mixed(
+            &app,
+            "/api/hosting/sites/deploy",
+            "SITEBOUND4",
+            &[("name", "ok-site"), ("hostname", bad_host), ("spa", "false")],
+            &[("file", "index.html", b"<h1>No</h1>")],
+            &[],
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "host {bad_host} must be 400");
+    }
+
+    // 5. Zip-Slip archive uploaded to site deploy wizard rejected (400)
+    let evil_zip = build_test_zip(&[("../../evil.html", b"pwn")]);
+    let (st, _, _) = send_multipart_mixed(
+        &app,
+        "/api/hosting/sites/deploy",
+        "SITEBOUND5",
+        &[("name", "evil-site"), ("hostname", ""), ("spa", "false")],
+        &[("file", "evil.zip", &evil_zip)],
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+}
+
+
 

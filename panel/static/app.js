@@ -8,6 +8,7 @@
 
   const POLL_INTERVAL_MS = 3000;
   const HISTORY_POLL_MS = 60000;
+  const EVENTS_POLL_MS = 15000;
   const TERMINAL_MAX_CHARS = 120000;
   const BLANK_IMG_DATA_URI =
     "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'/%3E";
@@ -24,6 +25,10 @@
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
+  });
+  const SHORT_DATE_FMT = new Intl.DateTimeFormat('id-ID', {
+    day: '2-digit',
+    month: 'short',
   });
   const CHART_TOOLTIP_FMT = new Intl.DateTimeFormat('id-ID', {
     day: '2-digit',
@@ -137,6 +142,8 @@
       uploadXhr: null,
       renameTarget: null,
       deleteTargets: [],
+      compressPaths: [],
+      extractTarget: null,
       preview: {
         open: false,
         mode: null,
@@ -157,6 +164,50 @@
       draft: '',
       pendingCmds: [],
       buffer: '',
+    },
+    events: {
+      items: [],
+      unreadCount: 0,
+      filter: 'all',
+      lastFetch: 0,
+      inFlight: false,
+    },
+    logs: {
+      rawLines: [],
+      pausedBuffer: [],
+      filterQuery: '',
+      live: false,
+      paused: false,
+      eventSource: null,
+      maxLines: 1500,
+    },
+    processes: {
+      mode: 'containers',
+      sort: 'mem',
+      data: null,
+      inFlight: false,
+    },
+    dockerConfirm: {
+      mode: null,
+      name: '',
+    },
+    genericConfirm: {
+      onConfirm: null,
+    },
+    cron: {
+      jobs: [],
+      editId: null,
+    },
+    ports: {
+      items: [],
+      filterQuery: '',
+    },
+    sessions: {
+      data: null,
+    },
+    siteDeploy: {
+      selectedFile: null,
+      xhr: null,
     },
   };
 
@@ -221,6 +272,13 @@
     const d = new Date(isoStr);
     if (Number.isNaN(d.getTime())) return '--:--';
     return SHORT_TIME_FMT.format(d);
+  }
+
+  function formatShortDate(isoStr) {
+    if (!isoStr) return '--';
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return '--';
+    return SHORT_DATE_FMT.format(d);
   }
 
   function formatChartTooltipTime(isoStr) {
@@ -742,6 +800,9 @@
      ------------------------------------------------------------------------ */
   function switchView(viewName, updateHash = true) {
     if (!VALID_VIEWS.has(viewName)) viewName = 'overview';
+    if (state.activeView === 'maintenance' && viewName !== 'maintenance') {
+      stopLogStream(false);
+    }
     state.activeView = viewName;
 
     // Update view panels
@@ -778,6 +839,7 @@
       if (!state.powerConfigLoaded) fetchPowerConfig();
     } else if (viewName === 'services') {
       fetchServices();
+      fetchProcesses();
     } else if (viewName === 'hosting') {
       fetchHostingStatus(false);
     } else if (viewName === 'files') {
@@ -786,8 +848,11 @@
       ensureTerminalConnected();
     } else if (viewName === 'maintenance') {
       fetchBackups();
-      fetchLogs();
+      if (!state.logs.live) fetchLogs();
       fetchHealthVersion();
+      fetchCronJobs();
+      fetchActivePorts();
+      fetchAuthSessions();
     }
   }
 
@@ -1243,7 +1308,7 @@
     );
   }
 
-  function renderSingleChart({ containerId, latestId, minId, avgId, maxId, gradId, points, accessor, color, unit, clampPercent }) {
+  function renderSingleChart({ containerId, latestId, minId, avgId, maxId, gradId, points, accessor, color, unit, clampPercent, isMultiDay = false }) {
     const container = $(containerId);
     if (!container) return;
 
@@ -1330,9 +1395,10 @@
     const lastY = coords[coords.length - 1][1].toFixed(1);
     const areaPath = `${linePath} L${lastX},${yBottom.toFixed(1)} L${firstX},${yBottom.toFixed(1)} Z`;
 
-    const startLabel = formatShortTime(validPoints[0].ts);
-    const midLabel = formatShortTime(validPoints[Math.floor(validPoints.length / 2)].ts);
-    const endLabel = formatShortTime(validPoints[validPoints.length - 1].ts);
+    const axisTimeFmt = isMultiDay ? formatShortDate : formatShortTime;
+    const startLabel = axisTimeFmt(validPoints[0].ts);
+    const midLabel = axisTimeFmt(validPoints[Math.floor(validPoints.length / 2)].ts);
+    const endLabel = axisTimeFmt(validPoints[validPoints.length - 1].ts);
 
     const fmtAxis = (v) => (clampPercent ? `${Math.round(v)}%` : `${v.toFixed(1)}°`);
     const gridStroke = readCssVar('--chart-grid', 'rgba(232,236,230,0.10)');
@@ -1423,7 +1489,16 @@
   function renderHistoryCharts(data) {
     state.historyData = data;
     const points = Array.isArray(data?.points) ? data.points : [];
-    const rangeLabel = data?.range === '1h' ? '1 jam' : data?.range === '6h' ? '6 jam' : '24 jam';
+    const rangeKey = data?.range || state.historyRange;
+    const rangeLabel =
+      rangeKey === '1h'
+        ? '1 jam'
+        : rangeKey === '6h'
+          ? '6 jam'
+          : rangeKey === '7d'
+            ? '7 hari'
+            : '24 jam';
+    const isMultiDay = rangeKey === '7d';
     setText(
       'history-meta-text',
       points.length > 0 ? `${points.length} titik · ${rangeLabel}` : rangeLabel
@@ -1445,6 +1520,7 @@
       color: tempColor,
       unit: '°C',
       clampPercent: false,
+      isMultiDay,
     });
 
     renderSingleChart({
@@ -1459,6 +1535,7 @@
       color: cpuColor,
       unit: '%',
       clampPercent: true,
+      isMultiDay,
     });
 
     renderSingleChart({
@@ -1473,15 +1550,17 @@
       color: ramColor,
       unit: '%',
       clampPercent: true,
+      isMultiDay,
     });
   }
 
   async function fetchHistory(range = state.historyRange) {
     if (state.authRequired && !state.authenticated) return;
-    const validRange = range === '1h' || range === '6h' || range === '24h' ? range : '24h';
+    const validRange =
+      range === '1h' || range === '6h' || range === '24h' || range === '7d' ? range : '24h';
     state.historyRange = validRange;
 
-    ['1h', '6h', '24h'].forEach((r) => {
+    ['1h', '6h', '24h', '7d'].forEach((r) => {
       const btn = $(`btn-range-${r}`);
       if (btn) {
         const selected = r === validRange;
@@ -1496,8 +1575,206 @@
       renderHistoryCharts(data);
     } catch (err) {
       if (!state.authRequired || state.authenticated) {
-        showToast(err.message || 'Gagal memuat riwayat metrik 24 jam.', 'error');
+        showToast(err.message || 'Gagal memuat riwayat metrik.', 'error');
       }
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Real-Time Event Bell Center (#btn-events-bell & #modal-events)
+     ------------------------------------------------------------------------ */
+  function resolveEventLevelMeta(level) {
+    const norm = String(level || 'info').toLowerCase();
+    if (norm === 'error' || norm === 'err' || norm === 'critical') {
+      return { label: 'error', badgeClass: 'badge--red', isWarning: true };
+    }
+    if (norm === 'warn' || norm === 'warning') {
+      return { label: 'warn', badgeClass: 'badge--amber', isWarning: true };
+    }
+    if (norm === 'success' || norm === 'ok') {
+      return { label: 'success', badgeClass: 'badge--emerald', isWarning: false };
+    }
+    return { label: 'info', badgeClass: 'badge--blue', isWarning: false };
+  }
+
+  function updateEventsBellBadge() {
+    const unread = Math.max(0, Number(state.events.unreadCount) || 0);
+    const badge = $('events-unread-badge');
+    const bellBtn = $('btn-events-bell');
+    if (badge) {
+      badge.hidden = unread <= 0;
+      badge.textContent = unread > 99 ? '99+' : String(unread);
+    }
+    if (bellBtn) {
+      bellBtn.classList.toggle('has-unread', unread > 0);
+      bellBtn.setAttribute(
+        'aria-label',
+        unread > 0
+          ? `Pusat Event & Notifikasi (${unread} belum dibaca)`
+          : 'Pusat Event & Notifikasi'
+      );
+    }
+    setText('modal-events-count', `${unread} belum dibaca`);
+  }
+
+  function renderEventsModalList() {
+    const container = $('events-list');
+    if (!container) return;
+    container.textContent = '';
+
+    const allEvents = Array.isArray(state.events.items) ? state.events.items : [];
+    const filtered =
+      state.events.filter === 'warn'
+        ? allEvents.filter((ev) => resolveEventLevelMeta(ev.level).isWarning)
+        : allEvents;
+
+    if (filtered.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'table-empty';
+      empty.textContent =
+        state.events.filter === 'warn'
+          ? 'Tidak ada event peringatan atau error.'
+          : 'Belum ada event tercatat.';
+      container.appendChild(empty);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    filtered.forEach((ev) => {
+      const meta = resolveEventLevelMeta(ev.level);
+      const row = document.createElement('div');
+      row.className = `event-row${ev.read ? '' : ' event-row--unread'}`;
+
+      const head = document.createElement('div');
+      head.className = 'event-row-head';
+
+      const tags = document.createElement('div');
+      tags.className = 'event-row-tags';
+
+      if (!ev.read) {
+        const dot = document.createElement('span');
+        dot.className = 'status-dot status-dot--amber';
+        dot.setAttribute('aria-hidden', 'true');
+        tags.appendChild(dot);
+      }
+
+      const lvlBadge = document.createElement('span');
+      lvlBadge.className = `badge mono ${meta.badgeClass}`;
+      lvlBadge.textContent = meta.label;
+      tags.appendChild(lvlBadge);
+
+      if (ev.category) {
+        const catBadge = document.createElement('span');
+        catBadge.className = 'badge mono';
+        catBadge.textContent = String(ev.category);
+        tags.appendChild(catBadge);
+      }
+
+      const timeEl = document.createElement('span');
+      timeEl.className = 'event-row-time mono';
+      timeEl.textContent = formatTimestamp(ev.ts);
+
+      head.appendChild(tags);
+      head.appendChild(timeEl);
+
+      const titleEl = document.createElement('div');
+      titleEl.className = 'event-row-title';
+      titleEl.textContent = ev.title || '(Tanpa judul)';
+
+      row.appendChild(head);
+      row.appendChild(titleEl);
+
+      if (ev.detail) {
+        const detailEl = document.createElement('div');
+        detailEl.className = 'event-row-detail mono';
+        detailEl.textContent = String(ev.detail);
+        row.appendChild(detailEl);
+      }
+
+      frag.appendChild(row);
+    });
+    container.appendChild(frag);
+  }
+
+  async function fetchEvents(silent = true) {
+    if (state.events.inFlight) return;
+    if (state.authRequired && !state.authenticated) return;
+    state.events.inFlight = true;
+    try {
+      const data = await apiRequest('/api/events');
+      state.events.lastFetch = Date.now();
+      state.events.unreadCount = Number(data?.unread_count ?? 0);
+      state.events.items = Array.isArray(data?.events) ? data.events : [];
+      updateEventsBellBadge();
+      const modal = $('modal-events');
+      if (modal && !modal.hidden) {
+        renderEventsModalList();
+      }
+    } catch (err) {
+      if (!silent && (!state.authRequired || state.authenticated)) {
+        showToast(err.message || 'Gagal memuat pusat event.', 'error');
+      }
+    } finally {
+      state.events.inFlight = false;
+    }
+  }
+
+  function setEventsFilter(mode) {
+    state.events.filter = mode === 'warn' ? 'warn' : 'all';
+    const allBtn = $('btn-events-filter-all');
+    const warnBtn = $('btn-events-filter-warn');
+    if (allBtn) {
+      allBtn.classList.toggle('is-selected', state.events.filter === 'all');
+      allBtn.setAttribute('aria-pressed', state.events.filter === 'all' ? 'true' : 'false');
+    }
+    if (warnBtn) {
+      warnBtn.classList.toggle('is-selected', state.events.filter === 'warn');
+      warnBtn.setAttribute('aria-pressed', state.events.filter === 'warn' ? 'true' : 'false');
+    }
+    renderEventsModalList();
+  }
+
+  function openEventsModal() {
+    renderEventsModalList();
+    openModalEl('modal-events', 'btn-close-events-footer');
+    fetchEvents(false);
+  }
+
+  function closeEventsModal() {
+    closeModalEl('modal-events');
+  }
+
+  async function handleMarkEventsRead() {
+    const btn = $('btn-events-mark-read');
+    if (btn) btn.disabled = true;
+    try {
+      await apiRequest('/api/events/read', { method: 'POST', body: {} });
+      state.events.unreadCount = 0;
+      state.events.items = state.events.items.map((ev) => ({ ...ev, read: true }));
+      updateEventsBellBadge();
+      renderEventsModalList();
+      showToast('Semua notifikasi ditandai sudah dibaca.', 'success');
+    } catch (err) {
+      showToast(err.message || 'Gagal menandai notifikasi dibaca.', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function handleClearEvents() {
+    const btn = $('btn-events-clear');
+    if (btn) btn.disabled = true;
+    try {
+      await apiRequest('/api/events/clear', { method: 'POST' });
+      state.events.unreadCount = 0;
+      state.events.items = [];
+      updateEventsBellBadge();
+      renderEventsModalList();
+      showToast('Riwayat event berhasil dibersihkan.', 'success');
+    } catch (err) {
+      showToast(err.message || 'Gagal membersihkan event.', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -1965,6 +2242,11 @@
         actions.appendChild(stopBtn);
       }
 
+      const updateBtn = createActionBtn(`btn-docker-update-${ctr.name}`, 'Perbarui', 'btn btn--xs', () =>
+        openDockerUpdateConfirm(ctr.name)
+      );
+      actions.appendChild(updateBtn);
+
       if (LOG_SOURCES.has(ctr.name)) {
         const logBtn = createActionBtn(`btn-docker-log-${ctr.name}`, 'Log', 'btn btn--xs btn--ghost', () =>
           openQuickLogModal(ctr.name, `Log Container ${ctr.name}`)
@@ -2008,12 +2290,316 @@
       const verb = action === 'start' ? 'dijalankan' : action === 'stop' ? 'dihentikan' : 'di-restart';
       showToast(`${kind === 'docker' ? 'Container' : 'Layanan'} ${name} berhasil ${verb}.`, 'success');
       await fetchServices();
+      fetchProcesses();
     } catch (err) {
       showToast(err.message || `Gagal menjalankan ${action} pada ${name}.`, 'error');
       if (btnEl) {
         btnEl.disabled = false;
         btnEl.textContent = origText;
       }
+    }
+  }
+
+  /* -- Docker Container Update & Cache Prune Confirmation Modal -- */
+  function openDockerUpdateConfirm(containerName) {
+    state.dockerConfirm = { mode: 'update', name: containerName };
+    setText('modal-docker-update-title', `Perbarui Container: ${containerName}`);
+    setText(
+      'modal-docker-update-lead',
+      `Tarik image terbaru dan buat ulang container “${containerName}” sekarang?`
+    );
+    setText(
+      'modal-docker-update-note',
+      'Layanan container akan terhenti singkat selama proses pull & recreate.'
+    );
+    const okBtn = $('btn-confirm-docker-update');
+    if (okBtn) {
+      okBtn.textContent = 'Ya, Perbarui';
+      okBtn.className = 'btn btn--sm btn--primary';
+    }
+    openModalEl('modal-docker-update', 'btn-cancel-docker-update');
+  }
+
+  function openDockerPruneConfirm() {
+    state.dockerConfirm = { mode: 'prune', name: '' };
+    setText('modal-docker-update-title', 'Bersihkan Cache Docker');
+    setText(
+      'modal-docker-update-lead',
+      'Apakah Anda yakin ingin membersihkan image, container berhenti, dan build cache Docker yang tidak terpakai?'
+    );
+    setText(
+      'modal-docker-update-note',
+      'Tindakan ini membebaskan ruang penyimpanan UFS tanpa mengganggu container yang sedang berjalan.'
+    );
+    const okBtn = $('btn-confirm-docker-update');
+    if (okBtn) {
+      okBtn.textContent = 'Ya, Bersihkan Cache';
+      okBtn.className = 'btn btn--sm btn--danger-solid';
+    }
+    openModalEl('modal-docker-update', 'btn-cancel-docker-update');
+  }
+
+  function closeDockerConfirmModal() {
+    closeModalEl('modal-docker-update');
+    state.dockerConfirm = { mode: null, name: '' };
+  }
+
+  async function handleConfirmDockerAction() {
+    const { mode, name } = state.dockerConfirm;
+    if (!mode) return;
+
+    const okBtn = $('btn-confirm-docker-update');
+    const origText = okBtn ? okBtn.textContent : '';
+    if (okBtn) {
+      okBtn.disabled = true;
+      okBtn.textContent = mode === 'prune' ? 'Membersihkan…' : 'Memperbarui…';
+    }
+
+    try {
+      if (mode === 'update') {
+        const res = await apiRequest(`/api/services/docker/${encodeURIComponent(name)}/update`, {
+          method: 'POST',
+          body: { confirm: true },
+        });
+        closeDockerConfirmModal();
+        const statusLabel = res?.ok === false ? 'Selesai dengan peringatan' : 'Berhasil';
+        showToast(
+          `Update container ${name}: ${statusLabel}.`,
+          res?.ok === false ? 'warning' : 'success'
+        );
+        openOutputModal(
+          `Perbarui Container: ${name}`,
+          `${statusLabel} — ${nowTimeLabel()}`,
+          res?.output || 'Container berhasil diperbarui.'
+        );
+      } else if (mode === 'prune') {
+        const res = await apiRequest('/api/services/docker/prune', {
+          method: 'POST',
+          body: { confirm: true },
+        });
+        closeDockerConfirmModal();
+        const reclaimed = res?.reclaimed ? String(res.reclaimed) : '';
+        const statusLabel = res?.ok === false ? 'Selesai dengan peringatan' : 'Berhasil';
+        showToast(
+          reclaimed
+            ? `Cache Docker dibersihkan (${reclaimed}).`
+            : `Bersihkan Cache Docker: ${statusLabel}.`,
+          res?.ok === false ? 'warning' : 'success'
+        );
+        const bodyLines = [];
+        if (reclaimed) bodyLines.push(`Ruang dibebaskan: ${reclaimed}`);
+        if (res?.output) bodyLines.push(String(res.output));
+        openOutputModal(
+          'Bersihkan Cache Docker',
+          `${reclaimed ? `Dibebaskan: ${reclaimed} — ` : ''}${nowTimeLabel()}`,
+          bodyLines.join('\n\n') || 'Pembersihan cache Docker selesai.'
+        );
+      }
+      await fetchServices();
+      fetchProcesses();
+    } catch (err) {
+      showToast(err.message || 'Gagal menjalankan tindakan Docker.', 'error');
+    } finally {
+      if (okBtn) {
+        okBtn.disabled = false;
+        okBtn.textContent = origText;
+      }
+    }
+  }
+
+  /* -- Mini htop: Per-Container Resource Stats & Top Processes -- */
+  function setHtopMode(mode) {
+    const next = mode === 'processes' ? 'processes' : 'containers';
+    state.processes.mode = next;
+    const ctrBtn = $('btn-htop-containers');
+    const procBtn = $('btn-htop-processes');
+    const ctrWrap = $('htop-containers-wrap');
+    const procWrap = $('htop-processes-wrap');
+
+    if (ctrBtn) {
+      ctrBtn.classList.toggle('is-selected', next === 'containers');
+      ctrBtn.setAttribute('aria-pressed', next === 'containers' ? 'true' : 'false');
+    }
+    if (procBtn) {
+      procBtn.classList.toggle('is-selected', next === 'processes');
+      procBtn.setAttribute('aria-pressed', next === 'processes' ? 'true' : 'false');
+    }
+    if (ctrWrap) ctrWrap.hidden = next !== 'containers';
+    if (procWrap) procWrap.hidden = next !== 'processes';
+  }
+
+  function setHtopSort(sortBy) {
+    const next = sortBy === 'cpu' ? 'cpu' : 'mem';
+    state.processes.sort = next;
+    const memBtn = $('btn-htop-sort-mem');
+    const cpuBtn = $('btn-htop-sort-cpu');
+    if (memBtn) {
+      memBtn.classList.toggle('is-selected', next === 'mem');
+      memBtn.setAttribute('aria-pressed', next === 'mem' ? 'true' : 'false');
+    }
+    if (cpuBtn) {
+      cpuBtn.classList.toggle('is-selected', next === 'cpu');
+      cpuBtn.setAttribute('aria-pressed', next === 'cpu' ? 'true' : 'false');
+    }
+    fetchProcesses();
+  }
+
+  function renderProcessesPanel(data) {
+    state.processes.data = data;
+    setText(
+      'processes-updated-badge',
+      data?.timestamp ? formatShortTime(data.timestamp) : nowTimeLabel()
+    );
+
+    // 1. Containers table
+    const ctrTbody = $('htop-containers-tbody');
+    if (ctrTbody) {
+      ctrTbody.textContent = '';
+      const rawContainers = Array.isArray(data?.containers) ? data.containers.slice() : [];
+      rawContainers.sort((a, b) => {
+        if (state.processes.sort === 'cpu') {
+          return (Number(b.cpu_percent) || 0) - (Number(a.cpu_percent) || 0);
+        }
+        return (Number(b.mem_mb) || 0) - (Number(a.mem_mb) || 0);
+      });
+
+      if (rawContainers.length === 0) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 6;
+        td.className = 'table-empty';
+        td.textContent = 'Tidak ada statistik resource container saat ini.';
+        tr.appendChild(td);
+        ctrTbody.appendChild(tr);
+      } else {
+        rawContainers.forEach((ctr) => {
+          const tr = document.createElement('tr');
+
+          const tdName = document.createElement('td');
+          tdName.className = 'cell-primary mono';
+          tdName.textContent = ctr.name || '--';
+
+          const tdCpu = document.createElement('td');
+          tdCpu.className = 'mono';
+          tdCpu.setAttribute('data-label', 'CPU %');
+          tdCpu.textContent = `${Number(ctr.cpu_percent ?? 0).toFixed(1)}%`;
+
+          const tdMem = document.createElement('td');
+          tdMem.className = 'mono';
+          tdMem.setAttribute('data-label', 'RAM');
+          const limitBytes = Number(ctr.mem_limit_bytes ?? 0);
+          tdMem.textContent =
+            limitBytes > 0
+              ? `${formatMb(ctr.mem_mb)} / ${formatBytes(limitBytes)}`
+              : formatMb(ctr.mem_mb);
+
+          const tdNet = document.createElement('td');
+          tdNet.className = 'mono';
+          tdNet.setAttribute('data-label', 'Net I/O');
+          tdNet.textContent = ctr.net_io || '--';
+
+          const tdPids = document.createElement('td');
+          tdPids.className = 'mono';
+          tdPids.setAttribute('data-label', 'PIDs');
+          tdPids.textContent = ctr.pids !== undefined && ctr.pids !== null ? String(ctr.pids) : '--';
+
+          const tdCgroup = document.createElement('td');
+          tdCgroup.setAttribute('data-label', 'Cgroup Mem');
+          const cgBadge = document.createElement('span');
+          const safe = Boolean(ctr.cgroup_mem_safe);
+          cgBadge.className = `badge mono ${safe ? 'badge--emerald' : 'badge--red'}`;
+          cgBadge.textContent = safe ? 'Aman (Mem=0)' : 'Peringatan (Limit!)';
+          tdCgroup.appendChild(cgBadge);
+
+          tr.appendChild(tdName);
+          tr.appendChild(tdCpu);
+          tr.appendChild(tdMem);
+          tr.appendChild(tdNet);
+          tr.appendChild(tdPids);
+          tr.appendChild(tdCgroup);
+          ctrTbody.appendChild(tr);
+        });
+      }
+    }
+
+    // 2. Top processes table
+    const procTbody = $('htop-processes-tbody');
+    if (procTbody) {
+      procTbody.textContent = '';
+      const procs = Array.isArray(data?.processes) ? data.processes : [];
+      if (procs.length === 0) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 6;
+        td.className = 'table-empty';
+        td.textContent = 'Tidak ada data proses ditemukan.';
+        tr.appendChild(td);
+        procTbody.appendChild(tr);
+      } else {
+        procs.forEach((proc) => {
+          const tr = document.createElement('tr');
+
+          const tdPid = document.createElement('td');
+          tdPid.className = 'cell-primary mono';
+          tdPid.textContent = String(proc.pid ?? '--');
+
+          const tdName = document.createElement('td');
+          tdName.setAttribute('data-label', 'Nama');
+          const nameStrong = document.createElement('span');
+          nameStrong.className = 'svc-primary';
+          nameStrong.textContent = proc.name || '--';
+          tdName.appendChild(nameStrong);
+
+          const tdCpu = document.createElement('td');
+          tdCpu.className = 'mono';
+          tdCpu.setAttribute('data-label', 'CPU %');
+          tdCpu.textContent = `${Number(proc.cpu_percent ?? 0).toFixed(1)}%`;
+
+          const tdMem = document.createElement('td');
+          tdMem.className = 'mono';
+          tdMem.setAttribute('data-label', 'RAM');
+          tdMem.textContent = `${formatMb(proc.mem_mb)} (${Number(proc.mem_percent ?? 0).toFixed(1)}%)`;
+
+          const tdStatus = document.createElement('td');
+          tdStatus.setAttribute('data-label', 'Status');
+          const stBadge = document.createElement('span');
+          stBadge.className = 'badge mono';
+          stBadge.textContent = proc.status || '--';
+          tdStatus.appendChild(stBadge);
+
+          const tdCmd = document.createElement('td');
+          tdCmd.setAttribute('data-label', 'Perintah');
+          const cmdDiv = document.createElement('div');
+          cmdDiv.className = 'proc-cmd-cell mono';
+          const cmdText = proc.cmd || proc.name || '--';
+          cmdDiv.textContent = cmdText;
+          cmdDiv.title = cmdText;
+          tdCmd.appendChild(cmdDiv);
+
+          tr.appendChild(tdPid);
+          tr.appendChild(tdName);
+          tr.appendChild(tdCpu);
+          tr.appendChild(tdMem);
+          tr.appendChild(tdStatus);
+          tr.appendChild(tdCmd);
+          procTbody.appendChild(tr);
+        });
+      }
+    }
+  }
+
+  async function fetchProcesses() {
+    if (state.processes.inFlight) return;
+    if (state.authRequired && !state.authenticated) return;
+    state.processes.inFlight = true;
+    try {
+      const sortParam = state.processes.sort === 'cpu' ? 'cpu' : 'mem';
+      const data = await apiRequest(`/api/processes?sort=${encodeURIComponent(sortParam)}`);
+      renderProcessesPanel(data);
+    } catch (err) {
+      showToast(err.message || 'Gagal memuat monitor proses & container.', 'error');
+    } finally {
+      state.processes.inFlight = false;
     }
   }
 
@@ -2058,7 +2644,7 @@
     const toggleBtn = $('btn-hosting-toggle');
     if (toggleBtn) {
       toggleBtn.textContent = isActive ? 'Hentikan Hosting' : 'Aktifkan Hosting';
-      toggleBtn.className = isActive ? 'btn btn--sm btn--danger' : 'btn btn--sm btn--primary';
+      toggleBtn.className = isActive ? 'btn btn--xs btn--danger' : 'btn btn--xs';
       toggleBtn.dataset.running = isActive ? 'true' : 'false';
     }
 
@@ -2080,7 +2666,7 @@
     tbody.innerHTML = '';
 
     if (sites.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="3" class="table-empty">Belum ada situs statis di ubuntu/sites/. Buat folder baru di tab Berkas atau unggah berkas HTML.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="3" class="table-empty">Belum ada situs statis di ubuntu/sites/. Klik “+ Tambah Website” atau unggah berkas HTML di tab Berkas.</td></tr>';
       return;
     }
 
@@ -2227,6 +2813,198 @@
     state.caddyfileDirty = false;
     if (errEl) errEl.hidden = true;
     showToast('Isi editor Caddyfile dikembalikan ke versi terakhir tersimpan.', 'info');
+  }
+
+  /* -- 1-Click Static Site Deploy Wizard (#modal-site-deploy) -- */
+  function setSiteDeployFile(file) {
+    state.siteDeploy.selectedFile = file || null;
+    const dz = $('site-deploy-dropzone');
+    const label = $('site-deploy-file-label');
+    const meta = $('site-deploy-file-meta');
+    if (file) {
+      if (dz) dz.classList.add('has-file');
+      if (label) label.textContent = file.name;
+      if (meta) meta.textContent = `${formatBytes(file.size)} — siap di-deploy`;
+    } else {
+      if (dz) dz.classList.remove('has-file');
+      if (label) label.textContent = 'Klik atau seret berkas .zip atau index.html';
+      if (meta) meta.textContent = 'Mendukung build dist.zip atau halaman tunggal HTML';
+    }
+  }
+
+  function openSiteDeployModal() {
+    if ($('input-site-name')) $('input-site-name').value = '';
+    if ($('input-site-hostname')) $('input-site-hostname').value = '';
+    if ($('input-site-spa')) $('input-site-spa').checked = false;
+    if ($('input-site-file')) $('input-site-file').value = '';
+    setSiteDeployFile(null);
+    const prog = $('site-deploy-progress');
+    if (prog) prog.hidden = true;
+    const errEl = $('site-deploy-error');
+    if (errEl) errEl.hidden = true;
+    openModalEl('modal-site-deploy', 'input-site-name');
+  }
+
+  function closeSiteDeployModal() {
+    if (state.siteDeploy.xhr) {
+      try {
+        state.siteDeploy.xhr.abort();
+      } catch (_) {
+        // ignore
+      }
+      state.siteDeploy.xhr = null;
+    }
+    closeModalEl('modal-site-deploy');
+  }
+
+  function handleSiteDeploySubmit(event) {
+    event.preventDefault();
+    if (state.siteDeploy.xhr) return;
+
+    const nameInput = $('input-site-name');
+    const hostInput = $('input-site-hostname');
+    const spaInput = $('input-site-spa');
+    const fileInput = $('input-site-file');
+    const errEl = $('site-deploy-error');
+    const progBox = $('site-deploy-progress');
+    const submitBtn = $('btn-submit-site-deploy');
+    if (errEl) errEl.hidden = true;
+
+    const siteName = (nameInput?.value || '').trim().toLowerCase();
+    const hostname = (hostInput?.value || '').trim();
+    const spaEnabled = Boolean(spaInput?.checked);
+    const file = state.siteDeploy.selectedFile || (fileInput?.files && fileInput.files[0]) || null;
+
+    if (!siteName || !/^[a-z0-9-]+$/.test(siteName)) {
+      showFormError(errEl, 'Nama folder / slug hanya boleh huruf kecil, angka, dan tanda hubung (a-z, 0-9, -).');
+      nameInput?.focus();
+      return;
+    }
+    if (!file) {
+      showFormError(errEl, 'Pilih berkas .zip atau index.html terlebih dahulu.');
+      $('site-deploy-dropzone')?.focus();
+      return;
+    }
+    const lowerName = String(file.name || '').toLowerCase();
+    if (!lowerName.endsWith('.zip') && !lowerName.endsWith('.html') && !lowerName.endsWith('.htm')) {
+      showFormError(errEl, 'Format berkas harus .zip atau .html.');
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append('name', siteName);
+    formData.append('hostname', hostname);
+    formData.append('spa', spaEnabled ? 'true' : 'false');
+    formData.append('file', file, file.name);
+
+    const origText = submitBtn ? submitBtn.textContent : '';
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Men-deploy…';
+    }
+    if (progBox) progBox.hidden = false;
+    setText('site-deploy-progress-text', `Mengunggah ${file.name}…`);
+    setText('site-deploy-progress-pct', '0%');
+    setProgressBar('site-deploy-progress-bar', 0, '');
+
+    const xhr = new XMLHttpRequest();
+    state.siteDeploy.xhr = xhr;
+    xhr.open('POST', '/api/hosting/sites/deploy', true);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('Accept', 'application/json');
+
+    xhr.upload.addEventListener('progress', (ev) => {
+      const denom = ev.lengthComputable && ev.total > 0 ? ev.total : Number(file.size) || 0;
+      const pct = denom > 0 ? Math.min(100, Math.round((ev.loaded / denom) * 100)) : 0;
+      setText('site-deploy-progress-pct', `${pct}%`);
+      setProgressBar('site-deploy-progress-bar', pct, pct >= 100 ? 'progress-fill--emerald' : '');
+      if (pct >= 100) {
+        setText('site-deploy-progress-text', 'Mengekstrak berkas & memperbarui Caddy…');
+      }
+    });
+
+    const resetBtn = () => {
+      state.siteDeploy.xhr = null;
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = origText;
+      }
+    };
+
+    xhr.addEventListener('load', () => {
+      let data = null;
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch (_) {
+        data = xhr.responseText ? { detail: xhr.responseText } : null;
+      }
+      resetBtn();
+
+      if (xhr.status === 401) {
+        state.authenticated = false;
+        state.authRequired = true;
+        closeSiteDeployModal();
+        openLoginModal();
+        showToast(extractErrorMessage(data, 'Sesi autentikasi diperlukan.'), 'error');
+        return;
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300) {
+        closeSiteDeployModal();
+        fetchHostingStatus(true);
+        showToast(
+          data?.message || `Website “${siteName}” berhasil di-deploy!`,
+          'success'
+        );
+
+        const lines = [];
+        lines.push(`Website: ${data?.name || siteName}`);
+        if (data?.site_path || data?.container_path) {
+          lines.push(`Jalur Container: ${data.container_path || `/srv/sites/${siteName}`}`);
+        }
+        if (data?.files_count !== undefined) {
+          lines.push(`Jumlah Berkas: ${data.files_count}`);
+        }
+        if (data?.hostname) {
+          lines.push(`Domain Publik: ${data.hostname}`);
+        }
+        if (data?.caddy_reloaded !== undefined) {
+          lines.push(`Caddy Reload: ${data.caddy_reloaded ? 'Berhasil' : 'Perlu cek manual'}`);
+        }
+        if (data?.cloudflare_hint) {
+          lines.push('');
+          lines.push('Panduan Rute Cloudflare Tunnel:');
+          lines.push(String(data.cloudflare_hint));
+        }
+        if (data?.output) {
+          lines.push('');
+          lines.push(String(data.output));
+        }
+
+        openOutputModal(
+          `Website Berhasil Di-deploy: ${siteName}`,
+          `${hostname || `/srv/sites/${siteName}`} — ${nowTimeLabel()}`,
+          lines.join('\n')
+        );
+      } else {
+        const msg = extractErrorMessage(data, `Gagal men-deploy website (HTTP ${xhr.status}).`);
+        showFormError(errEl, msg);
+        showToast(msg, 'error');
+      }
+    });
+
+    xhr.addEventListener('error', () => {
+      resetBtn();
+      const msg = 'Koneksi terputus saat mengunggah website.';
+      showFormError(errEl, msg);
+      showToast(msg, 'error');
+    });
+
+    xhr.addEventListener('abort', () => {
+      resetBtn();
+    });
+
+    xhr.send(formData);
   }
 
   /* ------------------------------------------------------------------------
@@ -2412,10 +3190,27 @@
     setText('files-drop-target-label', currentDirDisplayLabel());
   }
 
+  function isArchiveEntry(entry) {
+    if (!entry || entry.is_dir) return false;
+    const lower = String(entry.name || '').toLowerCase();
+    return (
+      lower.endsWith('.zip') ||
+      lower.endsWith('.tar.gz') ||
+      lower.endsWith('.tgz') ||
+      lower.endsWith('.tar')
+    );
+  }
+
   function updateFilesSelectionUI() {
     const visible = getFilteredSortedEntries();
     const sel = state.files.selectedPaths;
     const count = sel.size;
+
+    const zipBtn = $('btn-files-compress-selected');
+    if (zipBtn) {
+      zipBtn.hidden = count === 0;
+      zipBtn.textContent = `Kompres ZIP (${count})`;
+    }
 
     const delBtn = $('btn-files-delete-selected');
     if (delBtn) {
@@ -2470,7 +3265,7 @@
       td.className = 'table-empty';
       td.textContent = f.searchQuery.trim()
         ? `Tidak ada berkas yang cocok dengan “${f.searchQuery.trim()}”.`
-        : 'Folder ini kosong. Seret berkas ke sini atau klik “Unggah Berkas”.';
+        : 'Folder ini kosong. Seret berkas atau folder ke sini, atau klik “Unggah”.';
       tr.appendChild(td);
       tbody.appendChild(tr);
       updateFilesSelectionUI();
@@ -2570,6 +3365,15 @@
         openBtn.textContent = 'Buka';
         openBtn.addEventListener('click', () => fetchFiles(entry.path, true));
         actions.appendChild(openBtn);
+
+        const zipRowBtn = document.createElement('button');
+        zipRowBtn.type = 'button';
+        zipRowBtn.className = 'btn btn--xs';
+        zipRowBtn.textContent = 'ZIP';
+        zipRowBtn.addEventListener('click', () =>
+          openFileCompressModal([entry.path], `${entry.name || 'folder'}.zip`)
+        );
+        actions.appendChild(zipRowBtn);
       } else {
         if (entry.is_text) {
           const editBtn = document.createElement('button');
@@ -2585,6 +3389,13 @@
           prevBtn.textContent = 'Pratinjau';
           prevBtn.addEventListener('click', () => openFilePreviewModal(entry));
           actions.appendChild(prevBtn);
+        } else if (isArchiveEntry(entry)) {
+          const extractBtn = document.createElement('button');
+          extractBtn.type = 'button';
+          extractBtn.className = 'btn btn--xs btn--primary';
+          extractBtn.textContent = 'Ekstrak';
+          extractBtn.addEventListener('click', () => openFileExtractModal(entry));
+          actions.appendChild(extractBtn);
         }
 
         const dlLink = document.createElement('a');
@@ -2680,7 +3491,7 @@
     updateFilesSelectionUI();
   }
 
-  /* -- Drag & Drop + Multi-File XHR Upload -- */
+  /* -- Drag & Drop (Recursive Folders) + Multi-File XHR Upload -- */
   function setFilesDropOverlay(visible) {
     const overlay = $('files-drop-overlay');
     const panel = $('files-dropzone');
@@ -2694,25 +3505,87 @@
   }
 
   function isAnyFileModalOpen() {
-    return [
-      'modal-login',
-      'modal-file-mkdir',
-      'modal-file-new',
-      'modal-file-rename',
-      'modal-file-delete',
-      'modal-file-preview',
-      'modal-output',
-      'modal-update',
-      'modal-reboot',
-    ].some((id) => {
-      const el = $(id);
-      return el && !el.hidden;
-    });
+    return getOpenModals().length > 0;
   }
 
   function dataTransferHasFiles(dt) {
     if (!dt || !dt.types) return false;
     return Array.from(dt.types).includes('Files');
+  }
+
+  function readAllDirectoryEntries(dirReader) {
+    return new Promise((resolve) => {
+      const results = [];
+      const readBatch = () => {
+        dirReader.readEntries(
+          (batch) => {
+            if (!batch || batch.length === 0) {
+              resolve(results);
+            } else {
+              results.push(...batch);
+              readBatch();
+            }
+          },
+          () => resolve(results)
+        );
+      };
+      readBatch();
+    });
+  }
+
+  async function traverseFileSystemEntry(entry, prefix = '') {
+    if (!entry) return [];
+    if (entry.isFile) {
+      return new Promise((resolve) => {
+        entry.file(
+          (file) => {
+            const rel = prefix ? `${prefix}/${file.name}` : file.name;
+            resolve([{ file, relativePath: rel }]);
+          },
+          () => resolve([])
+        );
+      });
+    }
+    if (entry.isDirectory) {
+      const dirPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const reader = entry.createReader();
+      const children = await readAllDirectoryEntries(reader);
+      const collected = [];
+      for (const child of children) {
+        const sub = await traverseFileSystemEntry(child, dirPrefix);
+        collected.push(...sub);
+      }
+      return collected;
+    }
+    return [];
+  }
+
+  async function collectDroppedFiles(dataTransfer) {
+    if (!dataTransfer) return [];
+    const fallbackFiles = Array.from(dataTransfer.files || []).map((file) => ({
+      file,
+      relativePath: file.webkitRelativePath || file.name,
+    }));
+
+    const items = dataTransfer.items ? Array.from(dataTransfer.items) : [];
+    const entries = [];
+    for (const item of items) {
+      if (item && typeof item.webkitGetAsEntry === 'function') {
+        const entry = item.webkitGetAsEntry();
+        if (entry) entries.push(entry);
+      }
+    }
+
+    if (entries.length === 0) {
+      return fallbackFiles;
+    }
+
+    const collected = [];
+    for (const entry of entries) {
+      const sub = await traverseFileSystemEntry(entry, '');
+      collected.push(...sub);
+    }
+    return collected.length > 0 ? collected : fallbackFiles;
   }
 
   function hideUploadProgress() {
@@ -2721,9 +3594,27 @@
     state.files.uploadXhr = null;
   }
 
-  function uploadFiles(fileList) {
-    const files = Array.from(fileList || []).filter((f) => f && typeof f.name === 'string');
-    if (files.length === 0) return;
+  function uploadFiles(fileListOrItems) {
+    const normalized = Array.from(fileListOrItems || [])
+      .map((item) => {
+        if (!item) return null;
+        if (item.file && typeof item.file.name === 'string') {
+          return {
+            file: item.file,
+            relativePath: item.relativePath || item.file.webkitRelativePath || item.file.name,
+          };
+        }
+        if (typeof item.name === 'string') {
+          return {
+            file: item,
+            relativePath: item.webkitRelativePath || item.name,
+          };
+        }
+        return null;
+      })
+      .filter(Boolean);
+
+    if (normalized.length === 0) return;
 
     if (state.files.uploadXhr) {
       showToast('Unggahan lain masih berlangsung. Tunggu selesai atau batalkan terlebih dahulu.', 'warning');
@@ -2733,14 +3624,17 @@
     const targetDir = state.files.currentPath || '';
     const formData = new FormData();
     let totalBytes = 0;
-    files.forEach((file) => {
-      formData.append('files', file, file.name);
+    normalized.forEach(({ file, relativePath }) => {
+      const safeRel = String(relativePath || file.name).replace(/^\/+/, '');
+      formData.append('files', file, safeRel);
       totalBytes += Number(file.size) || 0;
     });
 
-    const label = files.length === 1
-      ? files[0].name
-      : `${files[0].name} (+${files.length - 1} berkas lainnya)`;
+    const firstLabel = normalized[0].relativePath || normalized[0].file.name;
+    const label =
+      normalized.length === 1
+        ? firstLabel
+        : `${firstLabel} (+${normalized.length - 1} berkas lainnya)`;
 
     const progressBox = $('files-upload-progress');
     if (progressBox) progressBox.hidden = false;
@@ -2786,7 +3680,7 @@
       if (xhr.status >= 200 && xhr.status < 300) {
         const uploadedCount = Array.isArray(data?.uploaded)
           ? data.uploaded.length
-          : Number(data?.uploaded ?? files.length);
+          : Number(data?.uploaded ?? normalized.length);
         showToast(
           data?.message || `${uploadedCount} berkas berhasil diunggah.`,
           'success'
@@ -2811,6 +3705,147 @@
     });
 
     xhr.send(formData);
+  }
+
+  /* -- Modal: Kompres ZIP (#modal-file-compress) -- */
+  function openFileCompressModal(paths, defaultArchiveName = 'arsip.zip') {
+    const list = Array.isArray(paths) ? paths.filter(Boolean) : [];
+    if (list.length === 0) return;
+
+    state.files.compressPaths = list;
+    setText('compress-dest-label', currentDirDisplayLabel());
+    const ul = $('compress-source-list');
+    if (ul) {
+      ul.textContent = '';
+      list.forEach((p) => {
+        const li = document.createElement('li');
+        li.textContent = p;
+        ul.appendChild(li);
+      });
+    }
+
+    const input = $('input-compress-name');
+    const errEl = $('compress-error-msg');
+    if (input) input.value = defaultArchiveName || 'arsip.zip';
+    if (errEl) errEl.hidden = true;
+    openModalEl('modal-file-compress', 'input-compress-name');
+    if (input) {
+      window.setTimeout(() => input.select(), 45);
+    }
+  }
+
+  function closeFileCompressModal() {
+    closeModalEl('modal-file-compress');
+    state.files.compressPaths = [];
+  }
+
+  async function handleFileCompressSubmit(event) {
+    event.preventDefault();
+    const paths = state.files.compressPaths.slice();
+    if (paths.length === 0) return;
+
+    const input = $('input-compress-name');
+    const errEl = $('compress-error-msg');
+    const submitBtn = $('btn-submit-compress');
+    if (errEl) errEl.hidden = true;
+
+    let archiveName = (input?.value || '').trim();
+    if (!isValidEntryName(archiveName)) {
+      showFormError(errEl, 'Masukkan nama arsip ZIP yang valid tanpa “/” atau “..”.');
+      input?.focus();
+      return;
+    }
+    if (!archiveName.toLowerCase().endsWith('.zip')) {
+      archiveName = `${archiveName}.zip`;
+    }
+
+    const origText = submitBtn ? submitBtn.textContent : '';
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Mengompres…';
+    }
+
+    try {
+      const res = await apiRequest('/api/files/compress', {
+        method: 'POST',
+        body: {
+          paths,
+          archive_name: archiveName,
+          dest_dir: state.files.currentPath || '',
+        },
+      });
+      closeFileCompressModal();
+      showToast(res?.message || `Arsip “${archiveName}” berhasil dibuat.`, 'success');
+      await fetchFiles(state.files.currentPath, false);
+    } catch (err) {
+      showFormError(errEl, err.message || 'Gagal mengompres berkas ke ZIP.');
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = origText;
+      }
+    }
+  }
+
+  /* -- Modal: Ekstrak Arsip (#modal-file-extract) -- */
+  function openFileExtractModal(entry) {
+    if (!entry || entry.is_dir) return;
+    state.files.extractTarget = entry;
+    setText('extract-source-path', entry.path || entry.name);
+    const input = $('input-extract-dest');
+    const errEl = $('extract-error-msg');
+    if (input) input.value = state.files.currentPath || '';
+    if (errEl) errEl.hidden = true;
+    openModalEl('modal-file-extract', 'input-extract-dest');
+  }
+
+  function closeFileExtractModal() {
+    closeModalEl('modal-file-extract');
+    state.files.extractTarget = null;
+  }
+
+  async function handleFileExtractSubmit(event) {
+    event.preventDefault();
+    const entry = state.files.extractTarget;
+    if (!entry) return;
+
+    const input = $('input-extract-dest');
+    const errEl = $('extract-error-msg');
+    const submitBtn = $('btn-submit-extract');
+    if (errEl) errEl.hidden = true;
+
+    const destDir = (input?.value || '').trim().replace(/^\/+|\/+$/g, '');
+    if (destDir.split('/').includes('..')) {
+      showFormError(errEl, 'Folder tujuan tidak boleh mengandung “..”.');
+      input?.focus();
+      return;
+    }
+
+    const origText = submitBtn ? submitBtn.textContent : '';
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Mengekstrak…';
+    }
+
+    try {
+      const res = await apiRequest('/api/files/extract', {
+        method: 'POST',
+        body: {
+          path: entry.path,
+          dest_dir: destDir,
+        },
+      });
+      closeFileExtractModal();
+      showToast(res?.message || `Arsip “${entry.name}” berhasil diekstrak.`, 'success');
+      await fetchFiles(state.files.currentPath, false);
+    } catch (err) {
+      showFormError(errEl, err.message || 'Gagal mengekstrak arsip.');
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = origText;
+      }
+    }
   }
 
   /* -- Modal: Folder Baru -- */
@@ -3501,6 +4536,10 @@
   /* ------------------------------------------------------------------------
      Backup, Logs, Auto-Update & Maintenance Actions (#view-maintenance)
      ------------------------------------------------------------------------ */
+  function buildBackupDownloadUrl(filename) {
+    return `/api/backups/${encodeURIComponent(filename || '')}/download`;
+  }
+
   function renderBackupsTable(data) {
     const tbody = $('backups-tbody');
     const rcloneBadge = $('rclone-status-badge');
@@ -3520,16 +4559,17 @@
 
     const backups = Array.isArray(data?.backups) ? data.backups : [];
     if (backups.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="3" class="table-empty">Belum ada arsip backup ditemukan. Klik Backup Sekarang untuk membuat cadangan pertama.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="4" class="table-empty">Belum ada arsip backup ditemukan. Klik Backup Sekarang untuk membuat cadangan pertama.</td></tr>';
       return;
     }
 
     backups.forEach((item) => {
       const tr = document.createElement('tr');
+      const fname = item.filename || '';
 
       const tdFile = document.createElement('td');
       tdFile.className = 'cell-primary mono';
-      tdFile.textContent = item.filename || '--';
+      tdFile.textContent = fname || '--';
 
       const tdSize = document.createElement('td');
       tdSize.setAttribute('data-label', 'Ukuran');
@@ -3541,11 +4581,121 @@
       tdTime.className = 'mono';
       tdTime.textContent = formatTimestamp(item.modified_iso);
 
+      const tdActions = document.createElement('td');
+      tdActions.className = 'cell-actions';
+      const actions = document.createElement('div');
+      actions.className = 'svc-actions';
+
+      if (fname) {
+        const inspectBtn = document.createElement('button');
+        inspectBtn.type = 'button';
+        inspectBtn.className = 'btn btn--xs';
+        inspectBtn.textContent = 'Isi';
+        inspectBtn.addEventListener('click', () => openBackupInspectModal(fname));
+        actions.appendChild(inspectBtn);
+
+        const dlLink = document.createElement('a');
+        dlLink.className = 'btn btn--xs';
+        dlLink.href = buildBackupDownloadUrl(fname);
+        dlLink.download = fname;
+        dlLink.textContent = 'Unduh';
+        actions.appendChild(dlLink);
+      }
+
+      tdActions.appendChild(actions);
+
       tr.appendChild(tdFile);
       tr.appendChild(tdSize);
       tr.appendChild(tdTime);
+      tr.appendChild(tdActions);
       tbody.appendChild(tr);
     });
+  }
+
+  async function openBackupInspectModal(filename) {
+    if (!filename) return;
+    setText('backup-inspect-title', filename);
+    setText('backup-inspect-meta', 'Memeriksa isi arsip…');
+    const dlLink = $('btn-backup-inspect-download');
+    if (dlLink) {
+      dlLink.href = buildBackupDownloadUrl(filename);
+      dlLink.download = filename;
+    }
+    const loadingEl = $('backup-inspect-loading');
+    const tableWrap = $('backup-inspect-table-wrap');
+    const tbody = $('backup-inspect-tbody');
+    if (loadingEl) loadingEl.hidden = false;
+    if (tableWrap) tableWrap.hidden = true;
+    if (tbody) tbody.textContent = '';
+
+    openModalEl('modal-backup-inspect', 'btn-close-backup-inspect-footer');
+
+    try {
+      const data = await apiRequest(`/api/backups/${encodeURIComponent(filename)}/inspect`);
+      const entries = Array.isArray(data?.entries)
+        ? data.entries
+        : Array.isArray(data?.files)
+          ? data.files
+          : Array.isArray(data?.items)
+            ? data.items
+            : [];
+      const totalSize = entries.reduce((acc, it) => acc + (Number(it.size_bytes ?? it.size ?? 0) || 0), 0);
+      setText(
+        'backup-inspect-meta',
+        `${entries.length} berkas · Total ${formatBytes(data?.total_size_bytes ?? totalSize)}`
+      );
+
+      if (tbody) {
+        tbody.textContent = '';
+        if (entries.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 2;
+          td.className = 'table-empty';
+          td.textContent = 'Arsip backup ini tidak berisi berkas yang terdeteksi.';
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+        } else {
+          const frag = document.createDocumentFragment();
+          entries.forEach((entry) => {
+            const tr = document.createElement('tr');
+            const tdPath = document.createElement('td');
+            tdPath.className = 'cell-primary mono backup-inspect-path';
+            tdPath.textContent = entry.path || entry.name || '--';
+
+            const tdSize = document.createElement('td');
+            tdSize.className = 'cell-actions mono';
+            tdSize.setAttribute('data-label', 'Ukuran');
+            tdSize.textContent = formatBytes(entry.size_bytes ?? entry.size ?? 0);
+
+            tr.appendChild(tdPath);
+            tr.appendChild(tdSize);
+            frag.appendChild(tr);
+          });
+          tbody.appendChild(frag);
+        }
+      }
+    } catch (err) {
+      setText('backup-inspect-meta', 'Gagal memeriksa arsip');
+      if (tbody) {
+        tbody.textContent = '';
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 2;
+        td.className = 'table-empty';
+        td.textContent = err.message || 'Gagal membaca isi arsip backup.';
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      }
+      showToast(err.message || 'Gagal membaca isi backup.', 'error');
+    } finally {
+      if (loadingEl) loadingEl.hidden = true;
+      if (tableWrap) tableWrap.hidden = false;
+    }
+  }
+
+  function closeBackupInspectModal() {
+    closeModalEl('modal-backup-inspect');
   }
 
   async function fetchBackups() {
@@ -3558,7 +4708,229 @@
     }
   }
 
+  /* -- Live Log Viewer (Snapshot, SSE Live Tail, Pause Buffer, Keyword Filter, Download) -- */
+  function updateLogStreamControlsUI() {
+    const liveBtn = $('btn-logs-live');
+    const liveLabel = $('logs-live-label');
+    const pauseBtn = $('btn-logs-pause');
+    const isLive = Boolean(state.logs.live);
+    const isPaused = Boolean(state.logs.paused);
+    const bufCount = state.logs.pausedBuffer.length;
+
+    if (liveBtn) {
+      liveBtn.classList.toggle('is-live', isLive);
+      liveBtn.setAttribute('aria-pressed', isLive ? 'true' : 'false');
+    }
+    if (liveLabel) {
+      liveLabel.textContent = isLive ? 'Live Aktif' : 'Live Tail';
+    }
+    if (pauseBtn) {
+      pauseBtn.disabled = !isLive;
+      if (!isLive) {
+        pauseBtn.textContent = 'Pause';
+      } else if (isPaused) {
+        pauseBtn.textContent = bufCount > 0 ? `Lanjut (+${bufCount})` : 'Lanjut';
+      } else {
+        pauseBtn.textContent = 'Pause';
+      }
+    }
+  }
+
+  function renderLogOutput(autoScroll = true) {
+    const viewer = $('log-viewer-output');
+    const allLines = state.logs.rawLines;
+    const total = allLines.length;
+    const query = (state.logs.filterQuery || '').trim().toLowerCase();
+    const filtered = query
+      ? allLines.filter((line) => String(line).toLowerCase().includes(query))
+      : allLines;
+
+    const bufSuffix =
+      state.logs.live && state.logs.paused && state.logs.pausedBuffer.length > 0
+        ? ` (+${state.logs.pausedBuffer.length} ditahan)`
+        : '';
+
+    if (query) {
+      setText('log-line-count', `${filtered.length} / ${total} baris${bufSuffix}`);
+    } else {
+      setText('log-line-count', `${total} baris${bufSuffix}`);
+    }
+
+    if (viewer) {
+      if (total === 0) {
+        viewer.textContent = state.logs.live
+          ? 'Menunggu entri log masuk…'
+          : '(Tidak ada entri log untuk sumber ini)';
+      } else if (filtered.length === 0) {
+        viewer.textContent = `(Tidak ada baris yang cocok dengan “${state.logs.filterQuery.trim()}”)`;
+      } else {
+        viewer.textContent = filtered.join('\n');
+      }
+      if (autoScroll && !state.logs.paused) {
+        viewer.scrollTop = viewer.scrollHeight;
+      }
+    }
+  }
+
+  function appendStreamedLogLines(incoming) {
+    if (!Array.isArray(incoming) || incoming.length === 0) return;
+    if (state.logs.paused) {
+      state.logs.pausedBuffer.push(...incoming);
+      if (state.logs.pausedBuffer.length > 2000) {
+        state.logs.pausedBuffer = state.logs.pausedBuffer.slice(-2000);
+      }
+      updateLogStreamControlsUI();
+      renderLogOutput(false);
+      return;
+    }
+
+    state.logs.rawLines.push(...incoming);
+    if (state.logs.rawLines.length > state.logs.maxLines) {
+      state.logs.rawLines = state.logs.rawLines.slice(-state.logs.maxLines);
+    }
+    renderLogOutput(true);
+  }
+
+  function stopLogStream(flushBuffer = true) {
+    if (state.logs.eventSource) {
+      try {
+        state.logs.eventSource.close();
+      } catch (_) {
+        // ignore
+      }
+      state.logs.eventSource = null;
+    }
+    const wasLive = state.logs.live;
+    state.logs.live = false;
+    state.logs.paused = false;
+    if (flushBuffer && state.logs.pausedBuffer.length > 0) {
+      state.logs.rawLines.push(...state.logs.pausedBuffer);
+      if (state.logs.rawLines.length > state.logs.maxLines) {
+        state.logs.rawLines = state.logs.rawLines.slice(-state.logs.maxLines);
+      }
+    }
+    state.logs.pausedBuffer = [];
+    updateLogStreamControlsUI();
+    if (wasLive) {
+      renderLogOutput(false);
+    }
+  }
+
+  function startLogStream() {
+    if (state.authRequired && !state.authenticated) return;
+    if (typeof window.EventSource !== 'function') {
+      showToast('Browser tidak mendukung Server-Sent Events (EventSource).', 'error');
+      return;
+    }
+
+    stopLogStream(false);
+    const source = $('select-log-source')?.value || 'hermes-webui';
+    state.logs.live = true;
+    state.logs.paused = false;
+    state.logs.pausedBuffer = [];
+    state.logs.rawLines = [];
+    updateLogStreamControlsUI();
+
+    const viewer = $('log-viewer-output');
+    if (viewer) viewer.textContent = `Menghubungkan Live Tail untuk ${source}…`;
+
+    const url = `/api/logs/stream?source=${encodeURIComponent(source)}&lines=80`;
+    let es;
+    try {
+      es = new EventSource(url, { withCredentials: true });
+    } catch (err) {
+      state.logs.live = false;
+      updateLogStreamControlsUI();
+      showToast(err.message || 'Gagal memulai Live Tail log.', 'error');
+      return;
+    }
+
+    state.logs.eventSource = es;
+
+    const handleSsePayload = (rawData) => {
+      if (state.logs.eventSource !== es || typeof rawData !== 'string') return;
+      let linesToAdd = [];
+      const trimmed = rawData.trim();
+      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (typeof parsed.line === 'string') {
+            linesToAdd = [parsed.line];
+          } else if (Array.isArray(parsed.lines)) {
+            linesToAdd = parsed.lines.map(String);
+          } else if (typeof parsed.data === 'string') {
+            linesToAdd = [parsed.data];
+          } else if (typeof parsed.message === 'string') {
+            linesToAdd = [parsed.message];
+          } else {
+            linesToAdd = [rawData];
+          }
+        } catch (_) {
+          linesToAdd = [rawData];
+        }
+      } else {
+        linesToAdd = [rawData];
+      }
+      appendStreamedLogLines(linesToAdd);
+    };
+
+    es.onmessage = (e) => handleSsePayload(e.data);
+    es.addEventListener('line', (e) => handleSsePayload(e.data));
+    es.addEventListener('log', (e) => handleSsePayload(e.data));
+    es.addEventListener('error', () => {
+      if (state.logs.eventSource !== es) return;
+      if (es.readyState === EventSource.CLOSED && state.logs.live) {
+        stopLogStream(true);
+        showToast('Koneksi Live Tail terputus.', 'warning');
+      }
+    });
+  }
+
+  function toggleLogLive() {
+    if (state.logs.live) {
+      stopLogStream(true);
+      showToast('Live Tail dihentikan.', 'info');
+    } else {
+      startLogStream();
+    }
+  }
+
+  function toggleLogPause() {
+    if (!state.logs.live) return;
+    if (state.logs.paused) {
+      state.logs.paused = false;
+      if (state.logs.pausedBuffer.length > 0) {
+        state.logs.rawLines.push(...state.logs.pausedBuffer);
+        if (state.logs.rawLines.length > state.logs.maxLines) {
+          state.logs.rawLines = state.logs.rawLines.slice(-state.logs.maxLines);
+        }
+        state.logs.pausedBuffer = [];
+      }
+      updateLogStreamControlsUI();
+      renderLogOutput(true);
+    } else {
+      state.logs.paused = true;
+      updateLogStreamControlsUI();
+      renderLogOutput(false);
+    }
+  }
+
+  function downloadCurrentLogs() {
+    const source = $('select-log-source')?.value || 'hermes-webui';
+    const url = `/api/logs/download?source=${encodeURIComponent(source)}&lines=500`;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${source}.log`;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
   async function fetchLogs() {
+    if (state.logs.live) {
+      stopLogStream(false);
+    }
     const source = $('select-log-source')?.value || 'hermes-webui';
     const lines = parseInt($('select-log-lines')?.value || '100', 10);
     const viewer = $('log-viewer-output');
@@ -3567,15 +4939,668 @@
     try {
       const data = await apiRequest(`/api/logs?source=${encodeURIComponent(source)}&lines=${lines}`);
       const list = Array.isArray(data?.lines) ? data.lines : [];
-      setText('log-line-count', `${list.length} baris`);
-      if (viewer) {
-        viewer.textContent = list.length ? list.join('\n') : '(Tidak ada entri log untuk sumber ini)';
-        viewer.scrollTop = viewer.scrollHeight;
-      }
+      state.logs.rawLines = list;
+      renderLogOutput(true);
     } catch (err) {
+      state.logs.rawLines = [];
       setText('log-line-count', 'Error');
       if (viewer) viewer.textContent = `Gagal memuat log: ${err.message}`;
       showToast(err.message || 'Gagal mengambil log.', 'error');
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Visual Cron Manager (#panel-cron & #modal-cron-edit)
+     ------------------------------------------------------------------------ */
+  const CRON_PRESETS = new Set([
+    '*/10 * * * *',
+    '*/15 * * * *',
+    '0 * * * *',
+    '0 3 * * *',
+    '0 4 * * 0',
+  ]);
+
+  function renderCronTable(jobs) {
+    const tbody = $('cron-tbody');
+    if (!tbody) return;
+    tbody.textContent = '';
+
+    const list = Array.isArray(jobs) ? jobs : [];
+    const activeCount = list.filter((j) => j.enabled).length;
+    setText('cron-count-badge', `${activeCount}/${list.length} aktif`);
+
+    if (list.length === 0) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 4;
+      td.className = 'table-empty';
+      td.textContent = 'Belum ada jadwal cron terdaftar. Klik “+ Tambah Jadwal” untuk membuat tugas otomatis.';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    list.forEach((job) => {
+      const tr = document.createElement('tr');
+
+      // 1. Schedule & human label
+      const tdSched = document.createElement('td');
+      tdSched.className = 'cell-primary';
+      const schedWrap = document.createElement('div');
+      schedWrap.className = 'cron-schedule-cell';
+
+      const lblBadge = document.createElement('span');
+      lblBadge.className = `badge ${job.enabled ? 'badge--blue' : ''}`;
+      lblBadge.textContent = job.human_label || job.schedule || '--';
+
+      const exprCode = document.createElement('code');
+      exprCode.className = 'cron-expr mono';
+      exprCode.textContent = job.schedule || '--';
+
+      schedWrap.appendChild(lblBadge);
+      schedWrap.appendChild(exprCode);
+      tdSched.appendChild(schedWrap);
+
+      // 2. Script name & command
+      const tdCmd = document.createElement('td');
+      tdCmd.setAttribute('data-label', 'Perintah');
+      const cmdWrap = document.createElement('div');
+      cmdWrap.className = 'cron-cmd-cell';
+      if (job.script_name) {
+        const scriptSpan = document.createElement('span');
+        scriptSpan.className = 'svc-primary mono';
+        scriptSpan.textContent = job.script_name;
+        cmdWrap.appendChild(scriptSpan);
+      }
+      const rawSpan = document.createElement('span');
+      rawSpan.className = 'cron-cmd-raw mono';
+      rawSpan.textContent = job.command || '--';
+      cmdWrap.appendChild(rawSpan);
+      tdCmd.appendChild(cmdWrap);
+
+      // 3. Enabled switch
+      const tdStatus = document.createElement('td');
+      tdStatus.setAttribute('data-label', 'Status');
+      const sw = document.createElement('button');
+      sw.type = 'button';
+      sw.className = 'switch-btn';
+      sw.setAttribute('role', 'switch');
+      sw.setAttribute('aria-checked', job.enabled ? 'true' : 'false');
+      sw.setAttribute('aria-label', `Aktifkan atau jeda jadwal ${job.script_name || job.id}`);
+      const thumb = document.createElement('span');
+      thumb.className = 'switch-thumb';
+      sw.appendChild(thumb);
+      sw.addEventListener('click', () => handleToggleCronJob(job, sw));
+      tdStatus.appendChild(sw);
+
+      // 4. Actions
+      const tdActions = document.createElement('td');
+      tdActions.className = 'cell-actions';
+      const actions = document.createElement('div');
+      actions.className = 'svc-actions';
+
+      const runBtn = document.createElement('button');
+      runBtn.type = 'button';
+      runBtn.className = 'btn btn--xs';
+      runBtn.textContent = 'Jalankan';
+      runBtn.addEventListener('click', () => handleRunCronJob(job, runBtn));
+      actions.appendChild(runBtn);
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn btn--xs';
+      editBtn.textContent = 'Edit';
+      editBtn.addEventListener('click', () => openCronEditModal(job));
+      actions.appendChild(editBtn);
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn--xs btn--danger';
+      delBtn.textContent = 'Hapus';
+      delBtn.addEventListener('click', () => confirmDeleteCronJob(job));
+      actions.appendChild(delBtn);
+
+      tdActions.appendChild(actions);
+
+      tr.appendChild(tdSched);
+      tr.appendChild(tdCmd);
+      tr.appendChild(tdStatus);
+      tr.appendChild(tdActions);
+      tbody.appendChild(tr);
+    });
+  }
+
+  async function fetchCronJobs() {
+    if (state.authRequired && !state.authenticated) return;
+    try {
+      const data = await apiRequest('/api/cron');
+      state.cron.jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+      renderCronTable(state.cron.jobs);
+    } catch (err) {
+      showToast(err.message || 'Gagal memuat daftar jadwal cron.', 'error');
+    }
+  }
+
+  async function handleToggleCronJob(job, switchBtn) {
+    const nextEnabled = !job.enabled;
+    if (switchBtn) {
+      switchBtn.disabled = true;
+      switchBtn.setAttribute('aria-checked', nextEnabled ? 'true' : 'false');
+    }
+    try {
+      await apiRequest(`/api/cron/${encodeURIComponent(job.id)}/toggle`, {
+        method: 'POST',
+        body: { enabled: nextEnabled },
+      });
+      showToast(
+        nextEnabled ? `Jadwal “${job.script_name || job.id}” diaktifkan.` : `Jadwal “${job.script_name || job.id}” dijeda.`,
+        'success'
+      );
+      await fetchCronJobs();
+    } catch (err) {
+      if (switchBtn) {
+        switchBtn.setAttribute('aria-checked', job.enabled ? 'true' : 'false');
+      }
+      showToast(err.message || 'Gagal mengubah status jadwal cron.', 'error');
+    } finally {
+      if (switchBtn) switchBtn.disabled = false;
+    }
+  }
+
+  async function handleRunCronJob(job, btnEl) {
+    const origText = btnEl ? btnEl.textContent : '';
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = 'Menjalankan…';
+    }
+    try {
+      const res = await apiRequest(`/api/cron/${encodeURIComponent(job.id)}/run`, {
+        method: 'POST',
+      });
+      const statusLabel = res?.ok === false ? 'Selesai dengan peringatan' : 'Berhasil';
+      showToast(
+        `Cron “${job.script_name || job.id}”: ${statusLabel}.`,
+        res?.ok === false ? 'warning' : 'success'
+      );
+      openOutputModal(
+        `Jalankan Cron: ${job.script_name || job.id}`,
+        `${statusLabel} — ${nowTimeLabel()}`,
+        res?.output || 'Perintah cron selesai dijalankan tanpa keluaran.'
+      );
+    } catch (err) {
+      showToast(err.message || 'Gagal menjalankan jadwal cron.', 'error');
+    } finally {
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = origText;
+      }
+    }
+  }
+
+  function confirmDeleteCronJob(job) {
+    openGenericConfirmModal({
+      title: 'Hapus Jadwal Cron',
+      lead: `Hapus jadwal cron “${job.script_name || job.command}”?`,
+      note: `Ekspresi: ${job.schedule || '--'} — Tugas ini tidak akan berjalan lagi secara otomatis.`,
+      confirmText: 'Ya, Hapus Jadwal',
+      danger: true,
+      onConfirm: async () => {
+        await apiRequest(`/api/cron/${encodeURIComponent(job.id)}/delete`, {
+          method: 'POST',
+        });
+        showToast('Jadwal cron berhasil dihapus.', 'success');
+        await fetchCronJobs();
+      },
+    });
+  }
+
+  function openCronEditModal(job = null) {
+    state.cron.editId = job ? job.id : null;
+    setText('modal-cron-title', job ? 'Edit Jadwal Cron' : 'Tambah Jadwal Cron');
+
+    const scheduleVal = job?.schedule || '*/15 * * * *';
+    const presetSel = $('select-cron-preset');
+    const schedInp = $('input-cron-schedule');
+    const cmdInp = $('input-cron-command');
+    const enabledCb = $('checkbox-cron-enabled');
+    const errEl = $('cron-edit-error');
+
+    if (presetSel) presetSel.value = CRON_PRESETS.has(scheduleVal) ? scheduleVal : '';
+    if (schedInp) schedInp.value = scheduleVal;
+    if (cmdInp) cmdInp.value = job?.command || '';
+    if (enabledCb) enabledCb.checked = job ? Boolean(job.enabled) : true;
+    if (errEl) errEl.hidden = true;
+
+    openModalEl('modal-cron-edit', job ? 'input-cron-command' : 'select-cron-preset');
+  }
+
+  function closeCronEditModal() {
+    closeModalEl('modal-cron-edit');
+    state.cron.editId = null;
+  }
+
+  async function handleCronEditSubmit(event) {
+    event.preventDefault();
+    const schedInp = $('input-cron-schedule');
+    const cmdInp = $('input-cron-command');
+    const enabledCb = $('checkbox-cron-enabled');
+    const errEl = $('cron-edit-error');
+    const submitBtn = $('btn-submit-cron-edit');
+    if (errEl) errEl.hidden = true;
+
+    const schedule = (schedInp?.value || '').trim().replace(/\s+/g, ' ');
+    const command = (cmdInp?.value || '').trim();
+    const enabled = Boolean(enabledCb?.checked);
+
+    const fields = schedule.split(' ').filter(Boolean);
+    if (fields.length !== 5) {
+      showFormError(errEl, 'Ekspresi cron harus memiliki tepat 5 kolom (contoh: */15 * * * *).');
+      schedInp?.focus();
+      return;
+    }
+    if (!command) {
+      showFormError(errEl, 'Perintah cron tidak boleh kosong.');
+      cmdInp?.focus();
+      return;
+    }
+
+    const origText = submitBtn ? submitBtn.textContent : '';
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Menyimpan…';
+    }
+
+    try {
+      const editId = state.cron.editId;
+      if (editId) {
+        await apiRequest(`/api/cron/${encodeURIComponent(editId)}/update`, {
+          method: 'POST',
+          body: { schedule, command, enabled },
+        });
+        showToast('Jadwal cron berhasil diperbarui.', 'success');
+      } else {
+        await apiRequest('/api/cron', {
+          method: 'POST',
+          body: { schedule, command, enabled },
+        });
+        showToast('Jadwal cron baru berhasil ditambahkan.', 'success');
+      }
+      closeCronEditModal();
+      await fetchCronJobs();
+    } catch (err) {
+      showFormError(errEl, err.message || 'Gagal menyimpan jadwal cron.');
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = origText;
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Active Ports Inspector (#panel-ports)
+     ------------------------------------------------------------------------ */
+  function resolvePortExposureBadge(exposure) {
+    const raw = String(exposure || '').trim();
+    const norm = raw.toLowerCase();
+    if (norm.includes('local') || norm.includes('lokal') || norm.includes('loopback')) {
+      return { label: 'Lokal', badgeClass: 'badge--emerald' };
+    }
+    if (norm.includes('lan') || norm.includes('tail') || norm.includes('private') || norm.includes('internal')) {
+      return { label: 'LAN', badgeClass: 'badge--amber' };
+    }
+    return { label: 'Publik', badgeClass: 'badge--red' };
+  }
+
+  function renderActivePortsTable() {
+    const tbody = $('ports-tbody');
+    if (!tbody) return;
+    tbody.textContent = '';
+
+    const allPorts = Array.isArray(state.ports.items) ? state.ports.items : [];
+    const q = (state.ports.filterQuery || '').trim().toLowerCase();
+    const visible = q
+      ? allPorts.filter((p) => {
+          const hay = `${p.proto || ''} ${p.port || ''} ${p.address || ''} ${p.process || ''} ${p.known_service || ''} ${p.exposure || ''}`.toLowerCase();
+          return hay.includes(q);
+        })
+      : allPorts;
+
+    setText(
+      'ports-count-badge',
+      q ? `${visible.length} / ${allPorts.length} port` : `${allPorts.length} port`
+    );
+
+    if (visible.length === 0) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 4;
+      td.className = 'table-empty';
+      td.textContent = q
+        ? `Tidak ada port yang cocok dengan “${state.ports.filterQuery.trim()}”.`
+        : 'Tidak ada port aktif yang terdeteksi.';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    visible.forEach((p) => {
+      const tr = document.createElement('tr');
+
+      const tdPort = document.createElement('td');
+      tdPort.className = 'cell-primary mono';
+      const proto = String(p.proto || 'tcp').toUpperCase();
+      tdPort.textContent = `${p.port ?? '--'}/${proto}`;
+
+      const tdAddr = document.createElement('td');
+      tdAddr.className = 'mono';
+      tdAddr.setAttribute('data-label', 'Alamat');
+      tdAddr.textContent = p.address || '--';
+
+      const tdProc = document.createElement('td');
+      tdProc.setAttribute('data-label', 'Proses');
+      const procWrap = document.createElement('div');
+      procWrap.className = 'svc-name-cell';
+      const primary = document.createElement('span');
+      primary.className = 'svc-primary';
+      primary.textContent = p.known_service || p.process || '--';
+      procWrap.appendChild(primary);
+      if (p.known_service && p.process) {
+        const sub = document.createElement('span');
+        sub.className = 'svc-unit-id mono';
+        sub.textContent = p.process;
+        procWrap.appendChild(sub);
+      }
+      tdProc.appendChild(procWrap);
+
+      const tdExp = document.createElement('td');
+      tdExp.setAttribute('data-label', 'Eksposur');
+      const expMeta = resolvePortExposureBadge(p.exposure);
+      const badge = document.createElement('span');
+      badge.className = `badge mono ${expMeta.badgeClass}`;
+      badge.textContent = expMeta.label;
+      tdExp.appendChild(badge);
+
+      tr.appendChild(tdPort);
+      tr.appendChild(tdAddr);
+      tr.appendChild(tdProc);
+      tr.appendChild(tdExp);
+      frag.appendChild(tr);
+    });
+    tbody.appendChild(frag);
+  }
+
+  async function fetchActivePorts() {
+    if (state.authRequired && !state.authenticated) return;
+    try {
+      const data = await apiRequest('/api/network/ports');
+      state.ports.items = Array.isArray(data?.ports) ? data.ports : [];
+      renderActivePortsTable();
+    } catch (err) {
+      showToast(err.message || 'Gagal memuat daftar port aktif.', 'error');
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Security & Login Session Manager (#panel-sessions)
+     ------------------------------------------------------------------------ */
+  function renderAuthSessions(data) {
+    state.sessions.data = data;
+    const authRequired = Boolean(data?.auth_required);
+    const currentId = data?.current_session_id || '';
+    const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
+    const recentLogins = Array.isArray(data?.recent_logins) ? data.recent_logins : [];
+
+    const authBadge = $('sessions-auth-badge');
+    if (authBadge) {
+      authBadge.textContent = authRequired
+        ? `Kata Sandi Aktif · ${sessions.length} sesi`
+        : 'Tanpa Autentikasi';
+      authBadge.className = `badge ${authRequired ? 'badge--emerald' : 'badge--amber'}`;
+    }
+
+    const revokeOthersBtn = $('btn-sessions-revoke-others');
+    const revokeAllBtn = $('btn-sessions-revoke-all');
+    const otherCount = sessions.filter((s) => !(s.current || (currentId && s.id === currentId))).length;
+    if (revokeOthersBtn) revokeOthersBtn.disabled = otherCount === 0;
+    if (revokeAllBtn) revokeAllBtn.disabled = sessions.length === 0;
+
+    // Sessions table
+    const tbody = $('sessions-tbody');
+    if (tbody) {
+      tbody.textContent = '';
+      if (sessions.length === 0) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 3;
+        td.className = 'table-empty';
+        td.textContent = authRequired
+          ? 'Tidak ada sesi login aktif.'
+          : 'Autentikasi kata sandi (POCO_PANEL_PASSWORD) belum diaktifkan.';
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      } else {
+        sessions.forEach((sess) => {
+          const isCurrent = Boolean(sess.current) || (Boolean(currentId) && sess.id === currentId);
+          const tr = document.createElement('tr');
+
+          const tdInfo = document.createElement('td');
+          tdInfo.className = 'cell-primary';
+          const wrap = document.createElement('div');
+          wrap.className = 'svc-name-cell';
+
+          const head = document.createElement('div');
+          head.className = 'event-row-tags';
+          const ipEl = document.createElement('span');
+          ipEl.className = 'svc-primary mono';
+          ipEl.textContent = sess.ip || 'IP tidak diketahui';
+          head.appendChild(ipEl);
+
+          if (isCurrent) {
+            const curBadge = document.createElement('span');
+            curBadge.className = 'badge badge--emerald';
+            curBadge.textContent = 'Sesi ini';
+            head.appendChild(curBadge);
+          }
+
+          wrap.appendChild(head);
+          if (sess.user_agent) {
+            const uaEl = document.createElement('span');
+            uaEl.className = 'session-ua mono';
+            const ua = String(sess.user_agent);
+            uaEl.textContent = ua.length > 72 ? `${ua.slice(0, 72)}…` : ua;
+            uaEl.title = ua;
+            wrap.appendChild(uaEl);
+          }
+          tdInfo.appendChild(wrap);
+
+          const tdTimes = document.createElement('td');
+          tdTimes.setAttribute('data-label', 'Aktivitas');
+          const timesDiv = document.createElement('div');
+          timesDiv.className = 'session-times mono';
+          const lastEl = document.createElement('span');
+          lastEl.textContent = `Aktif: ${formatTimestamp(sess.last_seen)}`;
+          const createdEl = document.createElement('span');
+          createdEl.textContent = `Masuk: ${formatTimestamp(sess.created_at)}`;
+          timesDiv.appendChild(lastEl);
+          timesDiv.appendChild(createdEl);
+          tdTimes.appendChild(timesDiv);
+
+          const tdActions = document.createElement('td');
+          tdActions.className = 'cell-actions';
+          const revokeBtn = document.createElement('button');
+          revokeBtn.type = 'button';
+          revokeBtn.className = 'btn btn--xs btn--danger';
+          revokeBtn.textContent = 'Cabut';
+          revokeBtn.addEventListener('click', () => handleRevokeSession(sess, isCurrent, revokeBtn));
+          tdActions.appendChild(revokeBtn);
+
+          tr.appendChild(tdInfo);
+          tr.appendChild(tdTimes);
+          tr.appendChild(tdActions);
+          tbody.appendChild(tr);
+        });
+      }
+    }
+
+    // Recent logins sub-list
+    setText('recent-logins-badge', `${recentLogins.length} entri`);
+    const listEl = $('recent-logins-list');
+    if (listEl) {
+      listEl.textContent = '';
+      if (recentLogins.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'table-empty';
+        empty.textContent = 'Belum ada riwayat login tercatat.';
+        listEl.appendChild(empty);
+      } else {
+        const frag = document.createDocumentFragment();
+        recentLogins.forEach((entry) => {
+          const row = document.createElement('div');
+          row.className = 'login-history-row';
+
+          const meta = document.createElement('div');
+          meta.className = 'login-history-meta';
+
+          const ipLine = document.createElement('span');
+          ipLine.className = 'login-history-ip mono';
+          ipLine.textContent = `${entry.ip || '--'} · ${formatTimestamp(entry.ts)}`;
+          meta.appendChild(ipLine);
+
+          if (entry.reason || entry.user_agent) {
+            const sub = document.createElement('span');
+            sub.className = 'login-history-sub mono';
+            const parts = [];
+            if (entry.reason) parts.push(String(entry.reason));
+            if (entry.user_agent) {
+              const ua = String(entry.user_agent);
+              parts.push(ua.length > 54 ? `${ua.slice(0, 54)}…` : ua);
+            }
+            sub.textContent = parts.join(' — ');
+            meta.appendChild(sub);
+          }
+
+          const badge = document.createElement('span');
+          badge.className = `badge ${entry.ok ? 'badge--emerald' : 'badge--red'}`;
+          badge.textContent = entry.ok ? 'Berhasil' : 'Gagal';
+
+          row.appendChild(meta);
+          row.appendChild(badge);
+          frag.appendChild(row);
+        });
+        listEl.appendChild(frag);
+      }
+    }
+  }
+
+  async function fetchAuthSessions() {
+    if (state.authRequired && !state.authenticated) return;
+    try {
+      const data = await apiRequest('/api/auth/sessions');
+      renderAuthSessions(data);
+    } catch (err) {
+      showToast(err.message || 'Gagal memuat daftar sesi login.', 'error');
+    }
+  }
+
+  async function handleRevokeSession(sess, isCurrent, btnEl) {
+    const origText = btnEl ? btnEl.textContent : '';
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = '…';
+    }
+    try {
+      await apiRequest(`/api/auth/sessions/${encodeURIComponent(sess.id)}/revoke`, {
+        method: 'POST',
+      });
+      showToast('Sesi login berhasil dicabut.', 'success');
+      if (isCurrent) {
+        await checkAuthStatus();
+      } else {
+        await fetchAuthSessions();
+      }
+    } catch (err) {
+      showToast(err.message || 'Gagal mencabut sesi login.', 'error');
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = origText;
+      }
+    }
+  }
+
+  function confirmRevokeSessions(keepCurrent) {
+    openGenericConfirmModal({
+      title: keepCurrent ? 'Keluar Perangkat Lain' : 'Keluar Semua Perangkat',
+      lead: keepCurrent
+        ? 'Cabut semua sesi login di perangkat lain dan pertahankan sesi saat ini?'
+        : 'Cabut seluruh sesi login aktif termasuk perangkat ini?',
+      note: keepCurrent
+        ? 'Perangkat lain perlu memasukkan kata sandi lagi untuk mengakses panel.'
+        : 'Anda akan langsung keluar dan perlu login ulang.',
+      confirmText: keepCurrent ? 'Ya, Keluar Perangkat Lain' : 'Ya, Keluar Semua',
+      danger: true,
+      onConfirm: async () => {
+        await apiRequest('/api/auth/sessions/revoke-all', {
+          method: 'POST',
+          body: { keep_current: keepCurrent },
+        });
+        showToast(
+          keepCurrent ? 'Semua sesi perangkat lain berhasil dicabut.' : 'Seluruh sesi login telah dicabut.',
+          'success'
+        );
+        if (!keepCurrent) {
+          await checkAuthStatus();
+        } else {
+          await fetchAuthSessions();
+        }
+      },
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+     Generic Confirmation Modal (#modal-confirm)
+     ------------------------------------------------------------------------ */
+  function openGenericConfirmModal({ title, lead, note, confirmText = 'Ya, Lanjutkan', danger = true, onConfirm }) {
+    state.genericConfirm.onConfirm = typeof onConfirm === 'function' ? onConfirm : null;
+    setText('modal-confirm-title', title || 'Konfirmasi Tindakan');
+    setText('modal-confirm-lead', lead || 'Apakah Anda yakin ingin melanjutkan?');
+    setText('modal-confirm-note', note || '');
+    const okBtn = $('btn-ok-confirm');
+    if (okBtn) {
+      okBtn.textContent = confirmText;
+      okBtn.className = danger ? 'btn btn--sm btn--danger-solid' : 'btn btn--sm btn--primary';
+    }
+    openModalEl('modal-confirm', 'btn-cancel-confirm');
+  }
+
+  function closeGenericConfirmModal() {
+    closeModalEl('modal-confirm');
+    state.genericConfirm.onConfirm = null;
+  }
+
+  async function handleGenericConfirmOk() {
+    const fn = state.genericConfirm.onConfirm;
+    if (!fn) {
+      closeGenericConfirmModal();
+      return;
+    }
+    const okBtn = $('btn-ok-confirm');
+    const origText = okBtn ? okBtn.textContent : '';
+    if (okBtn) {
+      okBtn.disabled = true;
+      okBtn.textContent = 'Memproses…';
+    }
+    try {
+      await fn();
+      closeGenericConfirmModal();
+    } catch (err) {
+      showToast(err.message || 'Gagal menyelesaikan tindakan.', 'error');
+    } finally {
+      if (okBtn) {
+        okBtn.disabled = false;
+        okBtn.textContent = origText;
+      }
     }
   }
 
@@ -3830,7 +5855,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     Polling Lifecycle (3s Live Telemetry on Overview & Power)
+     Polling Lifecycle (3s Live Telemetry on Overview & Power + Quiet Events)
      ------------------------------------------------------------------------ */
   function startPolling() {
     if (state.pollTimer) window.clearInterval(state.pollTimer);
@@ -3843,6 +5868,9 @@
       if (state.activeView === 'overview' && Date.now() - state.historyLastFetch >= HISTORY_POLL_MS) {
         fetchHistory(state.historyRange);
       }
+      if (Date.now() - state.events.lastFetch >= EVENTS_POLL_MS) {
+        fetchEvents(true);
+      }
     }, POLL_INTERVAL_MS);
   }
 
@@ -3850,8 +5878,19 @@
      Event Binding & Initialization
      ------------------------------------------------------------------------ */
   function bindEvents() {
-    // Theme toggle & sidebar drawer controls
+    // Theme toggle, event bell & sidebar drawer controls
     $('btn-theme-toggle')?.addEventListener('click', toggleTheme);
+    $('btn-events-bell')?.addEventListener('click', openEventsModal);
+    $('btn-close-events')?.addEventListener('click', closeEventsModal);
+    $('btn-close-events-footer')?.addEventListener('click', closeEventsModal);
+    $('btn-events-filter-all')?.addEventListener('click', () => setEventsFilter('all'));
+    $('btn-events-filter-warn')?.addEventListener('click', () => setEventsFilter('warn'));
+    $('btn-events-mark-read')?.addEventListener('click', handleMarkEventsRead);
+    $('btn-events-clear')?.addEventListener('click', handleClearEvents);
+    $('modal-events')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeEventsModal();
+    });
+
     $('btn-menu-toggle')?.addEventListener('click', toggleNavigationDrawer);
     $('btn-sidebar-close')?.addEventListener('click', () => {
       if (isMobileViewport()) {
@@ -3948,10 +5987,13 @@
     $('btn-refresh-overview')?.addEventListener('click', () => {
       fetchOverview(false);
       fetchHistory(state.historyRange);
+      fetchEvents(true);
     });
     $('btn-mobile-refresh')?.addEventListener('click', () => {
+      fetchEvents(true);
       if (state.activeView === 'services') {
         fetchServices();
+        fetchProcesses();
       } else if (state.activeView === 'hosting') {
         fetchHostingStatus(false);
       } else if (state.activeView === 'files') {
@@ -3960,15 +6002,18 @@
         connectTerminal(true);
       } else if (state.activeView === 'maintenance') {
         fetchBackups();
-        fetchLogs();
+        if (!state.logs.live) fetchLogs();
+        fetchCronJobs();
+        fetchActivePorts();
+        fetchAuthSessions();
       } else {
         fetchOverview(false);
         if (state.activeView === 'overview') fetchHistory(state.historyRange);
       }
     });
 
-    // 24h Historical Charts range buttons
-    ['1h', '6h', '24h'].forEach((r) => {
+    // Historical Charts range buttons (1J, 6J, 24J, 7H)
+    ['1h', '6h', '24h', '7d'].forEach((r) => {
       $(`btn-range-${r}`)?.addEventListener('click', () => fetchHistory(r));
     });
 
@@ -3997,16 +6042,30 @@
     });
     $('form-power-config')?.addEventListener('submit', handleSavePowerConfig);
 
-    // Services & Docker toolbar
-    $('btn-refresh-services')?.addEventListener('click', () => fetchServices());
+    // Services, Docker & Mini htop toolbar
+    $('btn-refresh-services')?.addEventListener('click', () => {
+      fetchServices();
+      fetchProcesses();
+    });
     $('btn-update-stack')?.addEventListener('click', (e) =>
       runSystemAction('update-stack', 'Update Stack Docker', e.currentTarget)
     );
-    $('btn-docker-prune')?.addEventListener('click', (e) =>
-      runSystemAction('docker-prune', 'Bersihkan Cache Docker', e.currentTarget)
-    );
+    $('btn-docker-prune')?.addEventListener('click', openDockerPruneConfirm);
+    $('btn-close-docker-update')?.addEventListener('click', closeDockerConfirmModal);
+    $('btn-cancel-docker-update')?.addEventListener('click', closeDockerConfirmModal);
+    $('btn-confirm-docker-update')?.addEventListener('click', handleConfirmDockerAction);
+    $('modal-docker-update')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeDockerConfirmModal();
+    });
 
-    // Hosting & Tunnel controls
+    $('btn-htop-containers')?.addEventListener('click', () => setHtopMode('containers'));
+    $('btn-htop-processes')?.addEventListener('click', () => setHtopMode('processes'));
+    $('btn-htop-sort-mem')?.addEventListener('click', () => setHtopSort('mem'));
+    $('btn-htop-sort-cpu')?.addEventListener('click', () => setHtopSort('cpu'));
+    $('btn-refresh-processes')?.addEventListener('click', () => fetchProcesses());
+
+    // Hosting, Tunnel & 1-Click Static Site Deploy Wizard
+    $('btn-hosting-deploy-site')?.addEventListener('click', openSiteDeployModal);
     $('btn-refresh-hosting')?.addEventListener('click', () => fetchHostingStatus(true));
     $('btn-hosting-toggle')?.addEventListener('click', handleToggleHosting);
     $('btn-hosting-reload')?.addEventListener('click', handleReloadCaddy);
@@ -4015,6 +6074,59 @@
     $('input-caddyfile')?.addEventListener('input', () => {
       state.caddyfileDirty = true;
     });
+
+    $('form-site-deploy')?.addEventListener('submit', handleSiteDeploySubmit);
+    $('btn-close-site-deploy')?.addEventListener('click', closeSiteDeployModal);
+    $('btn-cancel-site-deploy')?.addEventListener('click', closeSiteDeployModal);
+    $('modal-site-deploy')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeSiteDeployModal();
+    });
+    $('input-site-file')?.addEventListener('change', (e) => {
+      const f = e.currentTarget.files && e.currentTarget.files[0];
+      if (f) setSiteDeployFile(f);
+    });
+    const siteDz = $('site-deploy-dropzone');
+    if (siteDz) {
+      const triggerPick = () => {
+        const inp = $('input-site-file');
+        if (inp) {
+          inp.value = '';
+          inp.click();
+        }
+      };
+      siteDz.addEventListener('click', triggerPick);
+      siteDz.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          triggerPick();
+        }
+      });
+      siteDz.addEventListener('dragenter', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        siteDz.classList.add('is-dragover');
+      });
+      siteDz.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+        siteDz.classList.add('is-dragover');
+      });
+      siteDz.addEventListener('dragleave', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        siteDz.classList.remove('is-dragover');
+      });
+      siteDz.addEventListener('drop', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        siteDz.classList.remove('is-dragover');
+        const dropped = e.dataTransfer?.files;
+        if (dropped && dropped.length > 0) {
+          setSiteDeployFile(dropped[0]);
+        }
+      });
+    }
 
     // File Manager (#view-files) controls
     $('btn-files-upload')?.addEventListener('click', () => {
@@ -4028,6 +6140,24 @@
       const files = e.currentTarget.files;
       if (files && files.length > 0) {
         uploadFiles(files);
+      }
+      e.currentTarget.value = '';
+    });
+    $('btn-files-upload-folder')?.addEventListener('click', () => {
+      const inp = $('input-files-folder');
+      if (inp) {
+        inp.value = '';
+        inp.click();
+      }
+    });
+    $('input-files-folder')?.addEventListener('change', (e) => {
+      const files = e.currentTarget.files;
+      if (files && files.length > 0) {
+        const items = Array.from(files).map((file) => ({
+          file,
+          relativePath: file.webkitRelativePath || file.name,
+        }));
+        uploadFiles(items);
       }
       e.currentTarget.value = '';
     });
@@ -4065,12 +6195,19 @@
     $('checkbox-files-all-mobile')?.addEventListener('change', (e) => {
       handleSelectAllFiles(Boolean(e.currentTarget.checked));
     });
+    $('btn-files-compress-selected')?.addEventListener('click', () => {
+      const paths = Array.from(state.files.selectedPaths);
+      if (paths.length > 0) {
+        const baseName = paths.length === 1 ? `${paths[0].split('/').pop() || 'arsip'}.zip` : 'arsip.zip';
+        openFileCompressModal(paths, baseName);
+      }
+    });
     $('btn-files-delete-selected')?.addEventListener('click', () => {
       const paths = Array.from(state.files.selectedPaths);
       if (paths.length > 0) openFileDeleteModal(paths);
     });
 
-    // Drag & drop upload across window / Files panel when Files view is active
+    // Drag & drop upload across window / Files panel (recursive folder traversal)
     window.addEventListener('dragenter', (e) => {
       if (state.activeView !== 'files' || isAnyFileModalOpen()) return;
       if (!dataTransferHasFiles(e.dataTransfer)) return;
@@ -4099,10 +6236,11 @@
       e.preventDefault();
       state.files.dragDepth = 0;
       setFilesDropOverlay(false);
-      const dropped = e.dataTransfer?.files;
-      if (dropped && dropped.length > 0) {
-        uploadFiles(dropped);
-      }
+      collectDroppedFiles(e.dataTransfer).then((items) => {
+        if (items && items.length > 0) {
+          uploadFiles(items);
+        }
+      });
     });
     window.addEventListener('dragend', () => {
       state.files.dragDepth = 0;
@@ -4129,6 +6267,20 @@
     $('btn-cancel-rename')?.addEventListener('click', closeRenameModal);
     $('modal-file-rename')?.addEventListener('click', (e) => {
       if (e.target === e.currentTarget) closeRenameModal();
+    });
+
+    $('form-file-compress')?.addEventListener('submit', handleFileCompressSubmit);
+    $('btn-close-compress')?.addEventListener('click', closeFileCompressModal);
+    $('btn-cancel-compress')?.addEventListener('click', closeFileCompressModal);
+    $('modal-file-compress')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeFileCompressModal();
+    });
+
+    $('form-file-extract')?.addEventListener('submit', handleFileExtractSubmit);
+    $('btn-close-extract')?.addEventListener('click', closeFileExtractModal);
+    $('btn-cancel-extract')?.addEventListener('click', closeFileExtractModal);
+    $('modal-file-extract')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeFileExtractModal();
     });
 
     $('btn-close-file-delete')?.addEventListener('click', closeFileDeleteModal);
@@ -4182,22 +6334,81 @@
     });
     window.addEventListener('beforeunload', (e) => {
       disconnectTerminal();
+      stopLogStream(false);
       if (state.caddyfileDirty || state.files.preview.dirty) {
         e.preventDefault();
         e.returnValue = '';
       }
     });
 
-    // Backup, Logs, Update & Maintenance
+    // Backup, Backup Inspect, Live Logs, Cron, Ports, Sessions, Update & Maintenance
     $('btn-backup-now')?.addEventListener('click', (e) =>
       runSystemAction('backup-now', 'Backup Sekarang', e.currentTarget)
     );
-    $('select-log-source')?.addEventListener('change', () => fetchLogs());
-    $('select-log-lines')?.addEventListener('change', () => fetchLogs());
+    $('btn-close-backup-inspect')?.addEventListener('click', closeBackupInspectModal);
+    $('btn-close-backup-inspect-footer')?.addEventListener('click', closeBackupInspectModal);
+    $('modal-backup-inspect')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeBackupInspectModal();
+    });
+
+    $('select-log-source')?.addEventListener('change', () => {
+      stopLogStream(false);
+      fetchLogs();
+    });
+    $('select-log-lines')?.addEventListener('change', () => {
+      if (!state.logs.live) fetchLogs();
+    });
+    $('input-logs-filter')?.addEventListener('input', (e) => {
+      state.logs.filterQuery = e.currentTarget.value || '';
+      renderLogOutput(false);
+    });
+    $('btn-logs-live')?.addEventListener('click', toggleLogLive);
+    $('btn-logs-pause')?.addEventListener('click', toggleLogPause);
     $('btn-refresh-logs')?.addEventListener('click', () => fetchLogs());
     $('btn-copy-logs')?.addEventListener('click', () =>
       copyTextToClipboard($('log-viewer-output')?.textContent || '', 'Log berhasil disalin ke clipboard.')
     );
+    $('btn-logs-download')?.addEventListener('click', downloadCurrentLogs);
+
+    // Visual Cron Manager controls
+    $('btn-cron-refresh')?.addEventListener('click', () => fetchCronJobs());
+    $('btn-cron-add')?.addEventListener('click', () => openCronEditModal(null));
+    $('select-cron-preset')?.addEventListener('change', (e) => {
+      const val = e.currentTarget.value;
+      const inp = $('input-cron-schedule');
+      if (val && inp) inp.value = val;
+    });
+    $('input-cron-schedule')?.addEventListener('input', (e) => {
+      const val = (e.currentTarget.value || '').trim().replace(/\s+/g, ' ');
+      const presetSel = $('select-cron-preset');
+      if (presetSel) {
+        presetSel.value = CRON_PRESETS.has(val) ? val : '';
+      }
+    });
+    $('form-cron-edit')?.addEventListener('submit', handleCronEditSubmit);
+    $('btn-close-cron-edit')?.addEventListener('click', closeCronEditModal);
+    $('btn-cancel-cron-edit')?.addEventListener('click', closeCronEditModal);
+    $('modal-cron-edit')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeCronEditModal();
+    });
+
+    // Active Ports Inspector & Login Session Manager
+    $('btn-ports-refresh')?.addEventListener('click', () => fetchActivePorts());
+    $('input-ports-filter')?.addEventListener('input', (e) => {
+      state.ports.filterQuery = e.currentTarget.value || '';
+      renderActivePortsTable();
+    });
+    $('btn-sessions-refresh')?.addEventListener('click', () => fetchAuthSessions());
+    $('btn-sessions-revoke-others')?.addEventListener('click', () => confirmRevokeSessions(true));
+    $('btn-sessions-revoke-all')?.addEventListener('click', () => confirmRevokeSessions(false));
+
+    // Generic confirmation modal
+    $('btn-close-confirm')?.addEventListener('click', closeGenericConfirmModal);
+    $('btn-cancel-confirm')?.addEventListener('click', closeGenericConfirmModal);
+    $('btn-ok-confirm')?.addEventListener('click', handleGenericConfirmOk);
+    $('modal-confirm')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeGenericConfirmModal();
+    });
 
     $('btn-check-update')?.addEventListener('click', handleCheckUpdate);
     $('btn-apply-update')?.addEventListener('click', openUpdateModal);
@@ -4259,6 +6470,14 @@
         closeRenameModal();
         closeFileDeleteModal();
         closeFilePreviewModal();
+        closeFileCompressModal();
+        closeFileExtractModal();
+        closeBackupInspectModal();
+        closeEventsModal();
+        closeDockerConfirmModal();
+        closeCronEditModal();
+        closeSiteDeployModal();
+        closeGenericConfirmModal();
       }
     });
 
@@ -4268,6 +6487,7 @@
         if (state.activeView === 'overview' || state.activeView === 'power') {
           fetchOverview(true);
         }
+        fetchEvents(true);
       }
     });
   }
@@ -4279,6 +6499,7 @@
     if (startView !== 'overview') {
       fetchOverview(true);
     }
+    fetchEvents(true);
     fetchHealthVersion();
     startPolling();
   }

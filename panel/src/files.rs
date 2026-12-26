@@ -16,10 +16,12 @@ use futures_core::Stream;
 use tempfile::NamedTempFile;
 use tokio::sync::mpsc;
 
+use crate::archive::{self, ArchiveError};
 use crate::drivers::home_dir;
 use crate::models::{
-    FileBreadcrumb, FileContentResponse, FileContentSaveResponse, FileEntry, FileOpResponse,
-    FilesDeleteResponse, FilesListResponse, FilesUploadResponse, UploadedFileInfo,
+    FileBreadcrumb, FileCompressResponse, FileContentResponse, FileContentSaveResponse, FileEntry,
+    FileExtractResponse, FileOpResponse, FilesDeleteResponse, FilesListResponse,
+    FilesUploadResponse, UploadedFileInfo,
 };
 
 pub const MAX_TEXT_CONTENT_BYTES: usize = 512 * 1024; // 512 KiB
@@ -1064,6 +1066,273 @@ impl FileManager {
             uploaded,
             message: format!("{count} berkas berhasil diunggah."),
         })
+    }
+
+    pub fn compress_paths(
+        &self,
+        raw_paths: &[String],
+        archive_name: Option<&str>,
+        dest_dir: Option<&str>,
+    ) -> Result<FileCompressResponse, FileError> {
+        if raw_paths.is_empty() {
+            return Err(FileError::BadRequest(
+                "Pilih minimal satu berkas atau folder untuk dikompresi.".to_string(),
+            ));
+        }
+
+        let canonical_root = self.canonical_root()?;
+        let mut resolved: Vec<(String, PathBuf, String)> = Vec::with_capacity(raw_paths.len());
+        let mut first_parent_rel = String::new();
+
+        for (idx, raw) in raw_paths.iter().enumerate() {
+            let (rel, abs_path, _) = self.resolve_existing(raw)?;
+            if rel.is_empty() {
+                return Err(FileError::Forbidden(
+                    "Kompresi seluruh direktori root tidak diizinkan.".to_string(),
+                ));
+            }
+            let canon_rel = rel_from_canonical(&canonical_root, &abs_path);
+            if is_sensitive_rel_path(&rel)
+                || is_sensitive_rel_path(&canon_rel)
+                || is_sensitive_container(&rel, &abs_path)
+                || is_sensitive_container(&canon_rel, &abs_path)
+            {
+                return Err(FileError::Forbidden(
+                    "Berkas atau folder sensitif tidak boleh dikompresi demi keamanan."
+                        .to_string(),
+                ));
+            }
+            if idx == 0 {
+                first_parent_rel = match rel.rsplit_once('/') {
+                    Some((p, _)) => p.to_string(),
+                    None => String::new(),
+                };
+            }
+            let base_name = rel
+                .rsplit('/')
+                .next()
+                .unwrap_or(&rel)
+                .to_string();
+            if !resolved.iter().any(|(_, p, _)| p == &abs_path) {
+                resolved.push((rel, abs_path, base_name));
+            }
+        }
+
+        // Resolve destination directory
+        let target_dir_raw = dest_dir
+            .map(str::trim)
+            .unwrap_or(&first_parent_rel);
+        let (dest_rel, dest_abs, _) = self.resolve_existing(target_dir_raw)?;
+        if !dest_abs.is_dir() {
+            return Err(FileError::BadRequest(
+                "Direktori tujuan kompresi bukan folder yang valid.".to_string(),
+            ));
+        }
+
+        // Build non-colliding entry names inside ZIP
+        let mut name_counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for (_, _, base) in &resolved {
+            *name_counts.entry(base.clone()).or_insert(0) += 1;
+        }
+        let items: Vec<(String, PathBuf)> = resolved
+            .iter()
+            .map(|(rel, abs, base)| {
+                let entry_name = if name_counts.get(base).copied().unwrap_or(0) > 1 {
+                    rel.clone()
+                } else {
+                    base.clone()
+                };
+                (entry_name, abs.clone())
+            })
+            .collect();
+
+        // Choose final archive filename
+        let requested_name = match archive_name.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(n) => {
+                let mut valid = validate_single_segment(n)?;
+                if !valid.to_ascii_lowercase().ends_with(".zip") {
+                    valid.push_str(".zip");
+                }
+                valid
+            }
+            None => {
+                if resolved.len() == 1 {
+                    format!("{}.zip", resolved[0].2)
+                } else {
+                    format!("arsip-{}.zip", Utc::now().format("%Y%m%d-%H%M%S"))
+                }
+            }
+        };
+        let final_name = choose_non_colliding_name(&dest_abs, &requested_name);
+        let out_rel = join_rel(&dest_rel, &final_name);
+        let canon_dest_rel = rel_from_canonical(&canonical_root, &dest_abs);
+        let canon_out_rel = join_rel(&canon_dest_rel, &final_name);
+        if is_sensitive_rel_path(&out_rel) || is_sensitive_rel_path(&canon_out_rel) {
+            return Err(FileError::Forbidden(
+                "Lokasi tujuan arsip dilindungi demi keamanan.".to_string(),
+            ));
+        }
+
+        let dest_zip = dest_abs.join(&final_name);
+        let (size_bytes, file_count) =
+            archive::create_zip_archive(&canonical_root, &items, &dest_zip)
+                .map_err(map_archive_error)?;
+
+        Ok(FileCompressResponse {
+            ok: true,
+            path: out_rel.clone(),
+            size_bytes,
+            file_count,
+            message: format!(
+                "Arsip '{out_rel}' berhasil dibuat ({file_count} berkas, {size_bytes} byte)."
+            ),
+        })
+    }
+
+    pub fn extract_archive(
+        &self,
+        raw_path: &str,
+        dest_dir_opt: Option<&str>,
+    ) -> Result<FileExtractResponse, FileError> {
+        let (rel, abs_archive, canonical_root) = self.resolve_existing(raw_path)?;
+        if rel.is_empty() || abs_archive.is_dir() {
+            return Err(FileError::BadRequest(
+                "Path arsip harus berupa berkas arsip, bukan direktori.".to_string(),
+            ));
+        }
+        if archive::detect_archive_format(&abs_archive).is_none() {
+            return Err(FileError::BadRequest(
+                "Format arsip tidak didukung. Gunakan .zip, .tar.gz, .tgz, atau .tar.".to_string(),
+            ));
+        }
+
+        let (dest_rel, dest_abs) = match dest_dir_opt.map(str::trim) {
+            Some(d) => self.resolve_or_create_dir(d, &canonical_root)?,
+            None => {
+                let parent_rel = match rel.rsplit_once('/') {
+                    Some((p, _)) => p.to_string(),
+                    None => String::new(),
+                };
+                let (p_rel, p_abs, _) = self.resolve_existing(&parent_rel)?;
+                if !p_abs.is_dir() {
+                    return Err(FileError::BadRequest(
+                        "Direktori induk arsip tidak valid.".to_string(),
+                    ));
+                }
+                (p_rel, p_abs)
+            }
+        };
+
+        let summary = archive::extract_archive_file(
+            &abs_archive,
+            &dest_abs,
+            Some(&canonical_root),
+            false,
+        )
+        .map_err(map_archive_error)?;
+
+        let display_dest = if dest_rel.is_empty() {
+            "/".to_string()
+        } else {
+            dest_rel.clone()
+        };
+
+        Ok(FileExtractResponse {
+            ok: true,
+            dest_dir: dest_rel,
+            extracted_files: summary.extracted_files,
+            total_bytes: summary.total_bytes,
+            message: format!(
+                "Berhasil mengekstrak {} berkas ({} byte) ke '{display_dest}'.",
+                summary.extracted_files, summary.total_bytes
+            ),
+        })
+    }
+
+    fn resolve_or_create_dir(
+        &self,
+        raw_rel: &str,
+        canonical_root: &Path,
+    ) -> Result<(String, PathBuf), FileError> {
+        let segs = normalize_rel_path(raw_rel)?;
+        let mut cur_rel = String::new();
+        let mut cur_abs = canonical_root.to_path_buf();
+
+        for seg in &segs {
+            cur_rel = join_rel(&cur_rel, seg);
+            if is_sensitive_rel_path(&cur_rel) {
+                return Err(FileError::Forbidden(
+                    "Direktori tujuan dilindungi demi keamanan.".to_string(),
+                ));
+            }
+            let next = cur_abs.join(seg);
+            match fs::symlink_metadata(&next) {
+                Ok(m) => {
+                    if m.file_type().is_symlink() {
+                        let canon = fs::canonicalize(&next).map_err(|_| {
+                            FileError::Forbidden(
+                                "Symlink tujuan tidak valid atau keluar dari direktori root."
+                                    .to_string(),
+                            )
+                        })?;
+                        if !canon.starts_with(canonical_root) {
+                            return Err(FileError::Forbidden(
+                                "Akses keluar dari direktori root ditolak.".to_string(),
+                            ));
+                        }
+                        if !canon.is_dir() {
+                            return Err(FileError::BadRequest(
+                                "Tujuan ekstraksi bukan sebuah folder.".to_string(),
+                            ));
+                        }
+                        cur_abs = canon;
+                    } else if !m.is_dir() {
+                        return Err(FileError::BadRequest(
+                            "Tujuan ekstraksi bukan sebuah folder.".to_string(),
+                        ));
+                    } else {
+                        cur_abs = next;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    fs::create_dir(&next).map_err(|err| {
+                        FileError::Internal(format!("Gagal membuat folder tujuan '{seg}': {err}"))
+                    })?;
+                    cur_abs = next.canonicalize().map_err(|err| {
+                        FileError::Internal(format!("Gagal memverifikasi folder tujuan: {err}"))
+                    })?;
+                    if !cur_abs.starts_with(canonical_root) {
+                        return Err(FileError::Forbidden(
+                            "Akses keluar dari direktori root ditolak.".to_string(),
+                        ));
+                    }
+                }
+                Err(e) => {
+                    return Err(FileError::Forbidden(format!(
+                        "Tidak dapat mengakses direktori tujuan: {e}"
+                    )));
+                }
+            }
+        }
+
+        let canon_rel = rel_from_canonical(canonical_root, &cur_abs);
+        if is_sensitive_rel_path(&canon_rel) {
+            return Err(FileError::Forbidden(
+                "Direktori tujuan dilindungi demi keamanan.".to_string(),
+            ));
+        }
+
+        Ok((cur_rel, cur_abs))
+    }
+}
+
+fn map_archive_error(err: ArchiveError) -> FileError {
+    match err {
+        ArchiveError::BadRequest(m) => FileError::BadRequest(m),
+        ArchiveError::Forbidden(m) => FileError::Forbidden(m),
+        ArchiveError::LimitExceeded(m) => FileError::PayloadTooLarge(m),
+        ArchiveError::Internal(m) => FileError::Internal(m),
     }
 }
 

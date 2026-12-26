@@ -61,6 +61,14 @@
       <div class="top-rail-right">
         <span id="demo-badge-mobile" class="demo-indicator" hidden>Mode Demo</span>
 
+        <button type="button" id="btn-events-bell" class="btn btn--xs btn--ghost events-bell-btn" aria-label="Pusat Event &amp; Notifikasi" title="Pusat Event &amp; Notifikasi">
+          <svg class="bell-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+          </svg>
+          <span id="events-unread-badge" class="events-unread-badge mono" hidden>0</span>
+        </button>
+
         <button type="button" id="btn-theme-toggle" class="btn btn--xs theme-toggle-btn" aria-label="Beralih ke mode terang" aria-pressed="false" title="Ganti tema Gelap / Terang">
           <svg id="icon-theme-sun" class="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"></circle>
@@ -340,6 +348,7 @@
                     <button type="button" id="btn-range-1h" class="segment-btn" data-range="1h" aria-pressed="false">1J</button>
                     <button type="button" id="btn-range-6h" class="segment-btn" data-range="6h" aria-pressed="false">6J</button>
                     <button type="button" id="btn-range-24h" class="segment-btn is-selected" data-range="24h" aria-pressed="true">24J</button>
+                    <button type="button" id="btn-range-7d" class="segment-btn" data-range="7d" aria-pressed="false">7H</button>
                   </div>
                 </div>
 
@@ -758,6 +767,69 @@
                 </div>
               </div>
             </div>
+
+            <!-- Mini htop: Per-Container Stats & Top Processes -->
+            <div id="panel-processes" class="grid-row" aria-label="Monitor Proses dan Container">
+              <div class="grid-cell">
+                <div class="cell-bar">
+                  <div class="cell-bar-title-group">
+                    <h3 class="cell-title mono">Monitor Proses &amp; Container (<span translate="no">htop</span>)</h3>
+                    <span id="processes-updated-badge" class="badge mono">--</span>
+                  </div>
+                  <div class="header-actions htop-toolbar">
+                    <div class="segmented-control segmented-control--compact" role="group" aria-label="Mode tampilan proses">
+                      <button type="button" id="btn-htop-containers" class="segment-btn is-selected" aria-pressed="true">Container</button>
+                      <button type="button" id="btn-htop-processes" class="segment-btn" aria-pressed="false">Top Proses</button>
+                    </div>
+                    <div class="segmented-control segmented-control--compact" role="group" aria-label="Urutkan berdasarkan">
+                      <button type="button" id="btn-htop-sort-mem" class="segment-btn is-selected" aria-pressed="true">RAM</button>
+                      <button type="button" id="btn-htop-sort-cpu" class="segment-btn" aria-pressed="false">CPU</button>
+                    </div>
+                    <button type="button" id="btn-refresh-processes" class="btn btn--xs">Segarkan</button>
+                  </div>
+                </div>
+
+                <div id="htop-containers-wrap" class="data-table-wrap">
+                  <table class="data-table" aria-label="Statistik Resource Container">
+                    <thead>
+                      <tr>
+                        <th>Container</th>
+                        <th>CPU %</th>
+                        <th>RAM</th>
+                        <th>Net I/O</th>
+                        <th>PIDs</th>
+                        <th>Cgroup Mem</th>
+                      </tr>
+                    </thead>
+                    <tbody id="htop-containers-tbody">
+                      <tr>
+                        <td colspan="6" class="table-empty">Memuat statistik container…</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div id="htop-processes-wrap" class="data-table-wrap" hidden>
+                  <table class="data-table" aria-label="Daftar Proses Teratas">
+                    <thead>
+                      <tr>
+                        <th>PID</th>
+                        <th>Nama</th>
+                        <th>CPU %</th>
+                        <th>RAM</th>
+                        <th>Status</th>
+                        <th>Perintah</th>
+                      </tr>
+                    </thead>
+                    <tbody id="htop-processes-tbody">
+                      <tr>
+                        <td colspan="6" class="table-empty">Memuat daftar proses…</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
           </section>
 
           <!-- ==============================================================
@@ -770,9 +842,10 @@
                 <span class="cell-meta mono" translate="no">public-edge</span>
               </div>
               <div class="view-bar-actions">
+                <button type="button" id="btn-hosting-deploy-site" class="btn btn--xs btn--primary">+ Tambah Website</button>
                 <button type="button" id="btn-refresh-hosting" class="btn btn--xs">Segarkan</button>
                 <button type="button" id="btn-hosting-reload" class="btn btn--xs">Reload Caddy</button>
-                <button type="button" id="btn-hosting-toggle" class="btn btn--xs btn--primary">Aktifkan Hosting</button>
+                <button type="button" id="btn-hosting-toggle" class="btn btn--xs">Aktifkan Hosting</button>
               </div>
             </header>
 
@@ -878,6 +951,7 @@
               </div>
               <div class="view-bar-actions">
                 <input type="file" id="input-files-upload" name="files" multiple hidden>
+                <input type="file" id="input-files-folder" name="folder_files" webkitdirectory multiple hidden>
                 <button type="button" id="btn-files-upload" class="btn btn--xs btn--primary">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -886,6 +960,7 @@
                   </svg>
                   <span>Unggah</span>
                 </button>
+                <button type="button" id="btn-files-upload-folder" class="btn btn--xs">Unggah Folder</button>
                 <button type="button" id="btn-files-mkdir" class="btn btn--xs">Folder Baru</button>
                 <button type="button" id="btn-files-newfile" class="btn btn--xs">Berkas Baru</button>
                 <button type="button" id="btn-files-refresh" class="btn btn--xs">Segarkan</button>
@@ -902,8 +977,8 @@
                       <polyline points="17 8 12 3 7 8"></polyline>
                       <line x1="12" y1="3" x2="12" y2="15"></line>
                     </svg>
-                    <div class="files-drop-title">Lepaskan berkas untuk mengunggah ke <span id="files-drop-target-label" class="mono" translate="no">Home</span></div>
-                    <div class="files-drop-sub">Mendukung banyak berkas sekaligus (timpa otomatis jika nama sama)</div>
+                    <div class="files-drop-title">Lepaskan berkas atau folder untuk mengunggah ke <span id="files-drop-target-label" class="mono" translate="no">Home</span></div>
+                    <div class="files-drop-sub">Mendukung banyak berkas &amp; folder rekursif (timpa otomatis jika nama sama)</div>
                   </div>
                 </div>
 
@@ -944,7 +1019,7 @@
                   </div>
                 </div>
 
-                <!-- Search, Sort & Batch Delete Toolbar -->
+                <!-- Search, Sort & Batch Actions Toolbar -->
                 <div class="files-toolbar">
                   <div class="files-toolbar-left">
                     <div class="files-search-wrap">
@@ -972,6 +1047,7 @@
                       <input type="checkbox" id="checkbox-files-all-mobile" name="files_select_all_mobile" class="files-checkbox">
                       <span>Pilih semua</span>
                     </label>
+                    <button type="button" id="btn-files-compress-selected" class="btn btn--xs" hidden>Kompres ZIP (0)</button>
                     <button type="button" id="btn-files-delete-selected" class="btn btn--xs btn--danger" hidden>Hapus Terpilih (0)</button>
                   </div>
                 </div>
@@ -1000,7 +1076,7 @@
 
                 <!-- Compact Footer Hint -->
                 <div class="files-footer-bar">
-                  <span id="files-drop-hint" class="form-hint">Seret &amp; lepaskan berkas untuk mengunggah langsung.</span>
+                  <span id="files-drop-hint" class="form-hint">Seret &amp; lepaskan berkas atau folder untuk mengunggah langsung.</span>
                   <span id="files-max-upload-hint" class="form-hint mono">Maks. unggah: 100&nbsp;MB</span>
                 </div>
               </div>
@@ -1089,11 +1165,12 @@
                         <th>Nama Arsip</th>
                         <th>Ukuran</th>
                         <th>Modifikasi</th>
+                        <th class="col-actions">Aksi</th>
                       </tr>
                     </thead>
                     <tbody id="backups-tbody">
                       <tr>
-                        <td colspan="3" class="table-empty">Memuat daftar backup…</td>
+                        <td colspan="4" class="table-empty">Memuat daftar backup…</td>
                       </tr>
                     </tbody>
                   </table>
@@ -1181,7 +1258,7 @@
                 <div class="log-toolbar">
                   <div class="log-toolbar-left">
                     <label for="select-log-source" class="sr-only">Sumber Log</label>
-                    <select id="select-log-source" name="log_source" data-testid="log-source-select" class="form-select">
+                    <select id="select-log-source" name="log_source" data-testid="log-source-select" class="form-select log-source-select">
                       <option value="hermes-webui">hermes-webui (Hermes WebUI)</option>
                       <option value="hermes-gateway">hermes-gateway (Hermes Gateway)</option>
                       <option value="9router">9router (Docker 9Router)</option>
@@ -1204,15 +1281,147 @@
                       <option value="200">200 baris</option>
                       <option value="300">300 baris</option>
                     </select>
+
+                    <div class="files-search-wrap log-filter-wrap">
+                      <svg class="files-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="11" cy="11" r="8"></circle>
+                        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                      </svg>
+                      <label for="input-logs-filter" class="sr-only">Cari kata kunci log</label>
+                      <input type="search" id="input-logs-filter" name="logs_filter" class="form-input files-search-input log-filter-input" placeholder="Cari kata kunci log…" autocomplete="off" spellcheck="false">
+                    </div>
                   </div>
 
                   <div class="log-toolbar-right">
+                    <button type="button" id="btn-logs-live" class="btn btn--xs log-live-btn" aria-pressed="false">
+                      <span class="live-dot" aria-hidden="true"></span>
+                      <span id="logs-live-label">Live Tail</span>
+                    </button>
+                    <button type="button" id="btn-logs-pause" class="btn btn--xs" disabled>Pause</button>
                     <button type="button" id="btn-refresh-logs" class="btn btn--xs">Segarkan</button>
                     <button type="button" id="btn-copy-logs" class="btn btn--xs">Salin Log</button>
+                    <button type="button" id="btn-logs-download" class="btn btn--xs">Unduh Log</button>
                   </div>
                 </div>
 
                 <pre id="log-viewer-output" class="log-console" aria-live="off" translate="no">Memuat log…</pre>
+              </div>
+            </div>
+
+            <!-- Visual Cron Manager Full-Width Row -->
+            <div id="panel-cron" class="grid-row" aria-label="Manajer Jadwal Cron Otomatis">
+              <div class="grid-cell">
+                <div class="cell-bar">
+                  <div class="cell-bar-title-group">
+                    <h3 class="cell-title mono">Jadwal Cron Otomatis</h3>
+                    <span id="cron-count-badge" class="badge mono">0 jadwal</span>
+                  </div>
+                  <div class="header-actions">
+                    <button type="button" id="btn-cron-refresh" class="btn btn--xs">Segarkan</button>
+                    <button type="button" id="btn-cron-add" class="btn btn--xs btn--primary">+ Tambah Jadwal</button>
+                  </div>
+                </div>
+                <div class="data-table-wrap">
+                  <table class="data-table" aria-label="Daftar Jadwal Cron">
+                    <thead>
+                      <tr>
+                        <th>Jadwal</th>
+                        <th>Perintah</th>
+                        <th>Status</th>
+                        <th class="col-actions">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody id="cron-tbody">
+                      <tr>
+                        <td colspan="4" class="table-empty">Memuat jadwal cron…</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Split Row: Active Ports Inspector (Left 6) + Security & Login Sessions (Right 6) -->
+            <div class="grid-row grid-row--split-6-6">
+              <!-- Active Ports Inspector -->
+              <div id="panel-ports" class="grid-cell" aria-label="Inspector Port Aktif">
+                <div class="cell-bar">
+                  <div class="cell-bar-title-group">
+                    <h3 class="cell-title mono">Inspector Port Aktif</h3>
+                    <span id="ports-count-badge" class="badge mono">0 port</span>
+                  </div>
+                  <button type="button" id="btn-ports-refresh" class="btn btn--xs">Segarkan</button>
+                </div>
+                <div class="ports-toolbar">
+                  <div class="files-search-wrap ports-search-wrap">
+                    <svg class="files-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="11" cy="11" r="8"></circle>
+                      <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                    </svg>
+                    <label for="input-ports-filter" class="sr-only">Cari port atau layanan</label>
+                    <input type="search" id="input-ports-filter" name="ports_filter" class="form-input files-search-input ports-filter-input" placeholder="Cari port, alamat, atau proses…" autocomplete="off" spellcheck="false">
+                  </div>
+                </div>
+                <div class="data-table-wrap">
+                  <table class="data-table" aria-label="Daftar Port Aktif">
+                    <thead>
+                      <tr>
+                        <th>Port</th>
+                        <th>Alamat</th>
+                        <th>Proses / Layanan</th>
+                        <th>Eksposur</th>
+                      </tr>
+                    </thead>
+                    <tbody id="ports-tbody">
+                      <tr>
+                        <td colspan="4" class="table-empty">Memuat daftar port aktif…</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- Security & Login Sessions -->
+              <div id="panel-sessions" class="grid-cell grid-cell--stack" aria-label="Keamanan dan Sesi Login">
+                <div class="sub-block">
+                  <div class="cell-bar">
+                    <div class="cell-bar-title-group">
+                      <h3 class="cell-title mono">Keamanan &amp; Sesi Login</h3>
+                      <span id="sessions-auth-badge" class="badge">--</span>
+                    </div>
+                    <div class="header-actions">
+                      <button type="button" id="btn-sessions-refresh" class="btn btn--xs">Segarkan</button>
+                      <button type="button" id="btn-sessions-revoke-others" class="btn btn--xs">Keluar Perangkat Lain</button>
+                      <button type="button" id="btn-sessions-revoke-all" class="btn btn--xs btn--danger">Keluar Semua</button>
+                    </div>
+                  </div>
+                  <div class="data-table-wrap">
+                    <table class="data-table" aria-label="Daftar Sesi Login Aktif">
+                      <thead>
+                        <tr>
+                          <th>Sesi / IP</th>
+                          <th>Aktivitas</th>
+                          <th class="col-actions">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody id="sessions-tbody">
+                        <tr>
+                          <td colspan="3" class="table-empty">Memuat sesi aktif…</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div class="sub-block sub-block--border-top">
+                  <div class="cell-bar">
+                    <h4 class="cell-title mono">Riwayat Login Terakhir</h4>
+                    <span id="recent-logins-badge" class="badge mono">0 entri</span>
+                  </div>
+                  <div id="recent-logins-list" class="recent-logins-list">
+                    <div class="table-empty">Belum ada riwayat login.</div>
+                  </div>
+                </div>
               </div>
             </div>
           </section>
@@ -1519,6 +1728,336 @@
           <button type="button" id="btn-close-file-preview-footer" class="btn btn--sm">Tutup</button>
           <button type="button" id="btn-file-editor-save" class="btn btn--sm btn--primary" hidden>Simpan</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       MODAL: PUSAT EVENT & NOTIFIKASI (#modal-events)
+       ==================================================================== -->
+  <div id="modal-events" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-events-title" hidden>
+    <div class="modal-dialog modal-dialog--wide">
+      <div class="modal-header">
+        <div class="file-preview-title-row">
+          <h2 id="modal-events-title" class="modal-title">Pusat Event &amp; Notifikasi</h2>
+          <span id="modal-events-count" class="badge mono">0 belum dibaca</span>
+        </div>
+        <button type="button" id="btn-close-events" class="btn btn--xs btn--ghost btn--icon" aria-label="Tutup pusat event">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div class="events-toolbar">
+        <div class="segmented-control segmented-control--compact" role="group" aria-label="Filter event">
+          <button type="button" id="btn-events-filter-all" class="segment-btn is-selected" aria-pressed="true">Semua</button>
+          <button type="button" id="btn-events-filter-warn" class="segment-btn" aria-pressed="false">Peringatan</button>
+        </div>
+        <div class="header-actions">
+          <button type="button" id="btn-events-mark-read" class="btn btn--xs">Tandai Dibaca</button>
+          <button type="button" id="btn-events-clear" class="btn btn--xs btn--danger">Bersihkan</button>
+        </div>
+      </div>
+      <div class="modal-body events-modal-body">
+        <div id="events-list" class="events-list">
+          <div class="table-empty">Belum ada event tercatat.</div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-close-events-footer" class="btn btn--sm btn--primary">Tutup</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       MODAL: KONFIRMASI DOCKER UPDATE / PRUNE (#modal-docker-update)
+       ==================================================================== -->
+  <div id="modal-docker-update" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-docker-update-title" hidden>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="modal-docker-update-title" class="modal-title">Perbarui Container Docker</h2>
+        <button type="button" id="btn-close-docker-update" class="btn btn--xs btn--ghost btn--icon" aria-label="Tutup dialog konfirmasi Docker">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p id="modal-docker-update-lead" class="modal-lead">Apakah Anda yakin ingin melanjutkan tindakan Docker ini?</p>
+        <p id="modal-docker-update-note" class="modal-note">Container akan menarik image terbaru dan dibuat ulang secara singkat.</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-cancel-docker-update" class="btn btn--sm">Batal</button>
+        <button type="button" id="btn-confirm-docker-update" class="btn btn--sm btn--primary">Ya, Lanjutkan</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       MODAL: FILE MANAGER — KOMPRES ZIP (#modal-file-compress)
+       ==================================================================== -->
+  <div id="modal-file-compress" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-compress-title" hidden>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="modal-compress-title" class="modal-title">Kompres ke Arsip ZIP</h2>
+        <button type="button" id="btn-close-compress" class="btn btn--xs btn--ghost btn--icon" aria-label="Tutup dialog kompres ZIP">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <form id="form-file-compress" novalidate>
+        <div class="modal-body">
+          <p class="modal-sub-info">Tujuan: <code id="compress-dest-label" class="mono" translate="no">Home</code></p>
+          <ul id="compress-source-list" class="file-delete-list mono" translate="no"></ul>
+          <div class="form-field">
+            <label for="input-compress-name" class="form-label">Nama Arsip ZIP</label>
+            <input type="text" id="input-compress-name" name="archive_name" class="form-input mono" autocomplete="off" spellcheck="false" placeholder="arsip.zip" required>
+          </div>
+          <div id="compress-error-msg" class="form-error-msg" role="alert" hidden></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btn-cancel-compress" class="btn btn--sm">Batal</button>
+          <button type="submit" id="btn-submit-compress" class="btn btn--sm btn--primary">Kompres ZIP</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       MODAL: FILE MANAGER — EKSTRAK ARSIP (#modal-file-extract)
+       ==================================================================== -->
+  <div id="modal-file-extract" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-extract-title" hidden>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="modal-extract-title" class="modal-title">Ekstrak Arsip</h2>
+        <button type="button" id="btn-close-extract" class="btn btn--xs btn--ghost btn--icon" aria-label="Tutup dialog ekstrak arsip">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <form id="form-file-extract" novalidate>
+        <div class="modal-body">
+          <p class="modal-sub-info">Arsip: <code id="extract-source-path" class="mono" translate="no">--</code></p>
+          <div class="form-field">
+            <label for="input-extract-dest" class="form-label">
+              <span>Folder Tujuan</span>
+              <span class="form-hint">Kosong = root Home</span>
+            </label>
+            <input type="text" id="input-extract-dest" name="dest_dir" class="form-input mono" autocomplete="off" spellcheck="false" placeholder="Contoh: stacks/situs-baru">
+          </div>
+          <div id="extract-error-msg" class="form-error-msg" role="alert" hidden></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btn-cancel-extract" class="btn btn--sm">Batal</button>
+          <button type="submit" id="btn-submit-extract" class="btn btn--sm btn--primary">Ekstrak Sekarang</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       MODAL: INSPEKSI ISI ARSIP BACKUP (#modal-backup-inspect)
+       ==================================================================== -->
+  <div id="modal-backup-inspect" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="backup-inspect-title" hidden>
+    <div class="modal-dialog modal-dialog--wide">
+      <div class="modal-header">
+        <div class="file-preview-head-copy">
+          <h2 id="backup-inspect-title" class="modal-title mono" translate="no">Isi Arsip Backup</h2>
+          <div id="backup-inspect-meta" class="form-hint mono">--</div>
+        </div>
+        <button type="button" id="btn-close-backup-inspect" class="btn btn--xs btn--ghost btn--icon" aria-label="Tutup inspeksi arsip backup">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body backup-inspect-body">
+        <div id="backup-inspect-loading" class="file-preview-loading" hidden>Membaca daftar isi arsip backup…</div>
+        <div id="backup-inspect-table-wrap" class="data-table-wrap">
+          <table class="data-table" aria-label="Daftar Berkas Dalam Arsip Backup">
+            <thead>
+              <tr>
+                <th>Jalur Berkas</th>
+                <th class="col-actions">Ukuran</th>
+              </tr>
+            </thead>
+            <tbody id="backup-inspect-tbody">
+              <tr>
+                <td colspan="2" class="table-empty">Memuat isi arsip…</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <a id="btn-backup-inspect-download" class="btn btn--sm" href="#" download>Unduh Arsip</a>
+        <button type="button" id="btn-close-backup-inspect-footer" class="btn btn--sm btn--primary">Tutup</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       MODAL: TAMBAH / EDIT JADWAL CRON (#modal-cron-edit)
+       ==================================================================== -->
+  <div id="modal-cron-edit" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-cron-title" hidden>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="modal-cron-title" class="modal-title">Tambah Jadwal Cron</h2>
+        <button type="button" id="btn-close-cron-edit" class="btn btn--xs btn--ghost btn--icon" aria-label="Tutup dialog jadwal cron">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <form id="form-cron-edit" novalidate>
+        <div class="modal-body">
+          <div class="form-field">
+            <label for="select-cron-preset" class="form-label">Preset Jadwal</label>
+            <select id="select-cron-preset" name="cron_preset" class="form-select">
+              <option value="">Kustom</option>
+              <option value="*/10 * * * *">Tiap 10 menit (*/10 * * * *)</option>
+              <option value="*/15 * * * *">Tiap 15 menit (*/15 * * * *)</option>
+              <option value="0 * * * *">Tiap jam (0 * * * *)</option>
+              <option value="0 3 * * *">Harian 03:00 WIB (0 3 * * *)</option>
+              <option value="0 4 * * 0">Minggu 04:00 WIB (0 4 * * 0)</option>
+            </select>
+          </div>
+
+          <div class="form-field modal-field-gap">
+            <label for="input-cron-schedule" class="form-label">
+              <span>Ekspresi Cron (5 Kolom)</span>
+              <span class="form-hint mono">m h dom mon dow</span>
+            </label>
+            <input type="text" id="input-cron-schedule" name="schedule" class="form-input mono" autocomplete="off" spellcheck="false" placeholder="*/15 * * * *" required>
+          </div>
+
+          <div class="form-field modal-field-gap">
+            <label for="input-cron-command" class="form-label">Perintah</label>
+            <input type="text" id="input-cron-command" name="command" class="form-input mono" autocomplete="off" spellcheck="false" placeholder="/home/ubuntu/scripts/battery-guard.sh" required>
+          </div>
+
+          <div class="form-field modal-field-gap">
+            <label class="checkbox-row">
+              <input type="checkbox" id="checkbox-cron-enabled" name="enabled" class="files-checkbox" checked>
+              <span>Aktifkan jadwal ini segera</span>
+            </label>
+          </div>
+
+          <div id="cron-edit-error" class="form-error-msg" role="alert" hidden></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btn-cancel-cron-edit" class="btn btn--sm">Batal</button>
+          <button type="submit" id="btn-submit-cron-edit" class="btn btn--sm btn--primary">Simpan Jadwal</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       MODAL: 1-CLICK TAMBAH WEBSITE BARU (#modal-site-deploy)
+       ==================================================================== -->
+  <div id="modal-site-deploy" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-site-deploy-title" hidden>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="modal-site-deploy-title" class="modal-title">Tambah Website Baru</h2>
+        <button type="button" id="btn-close-site-deploy" class="btn btn--xs btn--ghost btn--icon" aria-label="Tutup wizard tambah website">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <form id="form-site-deploy" novalidate>
+        <div class="modal-body">
+          <div class="form-field">
+            <label for="input-site-name" class="form-label">
+              <span>Nama Folder / Slug</span>
+              <span class="form-hint mono">[a-z0-9-]+</span>
+            </label>
+            <input type="text" id="input-site-name" name="name" class="form-input mono" pattern="[a-z0-9-]+" autocomplete="off" spellcheck="false" placeholder="portofolio" required>
+          </div>
+
+          <div class="form-field modal-field-gap">
+            <label for="input-site-hostname" class="form-label">
+              <span>Domain Publik (Opsional)</span>
+              <span class="form-hint">Caddyfile otomatis</span>
+            </label>
+            <input type="text" id="input-site-hostname" name="hostname" class="form-input mono" autocomplete="off" spellcheck="false" placeholder="portofolio.tagihyuk.my.id">
+          </div>
+
+          <div class="form-field modal-field-gap">
+            <label class="checkbox-row">
+              <input type="checkbox" id="input-site-spa" name="spa" class="files-checkbox">
+              <span>Mode SPA (React / Vite / Vue — aktifkan <code class="mono" translate="no">try_files</code>)</span>
+            </label>
+          </div>
+
+          <div class="form-field modal-field-gap">
+            <label for="input-site-file" class="form-label">
+              <span>Berkas Website</span>
+              <span class="form-hint mono">.zip / index.html</span>
+            </label>
+            <input type="file" id="input-site-file" name="file" accept=".zip,.html,.htm,application/zip,text/html" hidden>
+            <div id="site-deploy-dropzone" class="site-dropzone" tabindex="0" role="button" aria-label="Pilih atau seret berkas .zip atau index.html">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+              <span id="site-deploy-file-label" class="site-dropzone-label">Klik atau seret berkas <code class="mono" translate="no">.zip</code> atau <code class="mono" translate="no">index.html</code></span>
+              <span id="site-deploy-file-meta" class="form-hint mono">Mendukung build dist.zip atau halaman tunggal HTML</span>
+            </div>
+          </div>
+
+          <div id="site-deploy-progress" class="site-deploy-progress" hidden aria-live="polite">
+            <div class="files-upload-head">
+              <span id="site-deploy-progress-text" class="form-hint mono">Mengunggah berkas…</span>
+              <span id="site-deploy-progress-pct" class="badge badge--blue mono">0%</span>
+            </div>
+            <div class="progress-track" aria-hidden="true">
+              <div id="site-deploy-progress-bar" class="progress-fill"></div>
+            </div>
+          </div>
+
+          <div id="site-deploy-error" class="form-error-msg" role="alert" hidden></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btn-cancel-site-deploy" class="btn btn--sm">Batal</button>
+          <button type="submit" id="btn-submit-site-deploy" class="btn btn--sm btn--primary">Deploy Website</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       MODAL: KONFIRMASI TINDAKAN (#modal-confirm)
+       ==================================================================== -->
+  <div id="modal-confirm" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-confirm-title" hidden>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="modal-confirm-title" class="modal-title">Konfirmasi Tindakan</h2>
+        <button type="button" id="btn-close-confirm" class="btn btn--xs btn--ghost btn--icon" aria-label="Tutup dialog konfirmasi">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p id="modal-confirm-lead" class="modal-lead">Apakah Anda yakin ingin melanjutkan?</p>
+        <p id="modal-confirm-note" class="modal-note"></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-cancel-confirm" class="btn btn--sm">Batal</button>
+        <button type="button" id="btn-ok-confirm" class="btn btn--sm btn--danger-solid">Ya, Lanjutkan</button>
       </div>
     </div>
   </div>

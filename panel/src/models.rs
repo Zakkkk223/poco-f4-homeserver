@@ -55,8 +55,22 @@ pub const ALLOWED_LOG_SOURCES: &[&str] = &[
     "vaultwarden",
     "stirling-pdf",
     "backup",
+    "watchdog",
     "docker-maintenance",
+    "obsidian",
+    "obsidian-sync",
     "poco-panel",
+];
+
+pub const ALLOWED_COMPOSE_SERVICES: &[&str] = &[
+    "9router",
+    "uptime-kuma",
+    "caddy",
+    "cloudflared",
+    "n8n",
+    "adguardhome",
+    "vaultwarden",
+    "stirling-pdf",
 ];
 
 pub const FORBIDDEN_CADDY_PORTS: &[&str] = &[
@@ -92,6 +106,10 @@ pub fn is_allowed_service_action(action: &str) -> bool {
 
 pub fn is_allowed_log_source(source: &str) -> bool {
     ALLOWED_LOG_SOURCES.contains(&source)
+}
+
+pub fn is_allowed_compose_service(name: &str) -> bool {
+    ALLOWED_COMPOSE_SERVICES.contains(&name)
 }
 
 pub fn is_allowed_action(action: &str) -> bool {
@@ -216,6 +234,284 @@ pub fn validate_caddyfile_content(content: &str) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+pub fn validate_backup_filename(filename: &str) -> Result<String, String> {
+    let trimmed = filename.trim();
+    if trimmed.is_empty() || trimmed.len() > 255 {
+        return Err("Nama berkas backup tidak valid.".to_string());
+    }
+    if trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+        || trimmed.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f)
+    {
+        return Err("Nama berkas backup mengandung karakter atau traversal yang tidak diizinkan.".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".zip")) {
+        return Err("Berkas backup harus berekstensi .tar.gz, .tgz, atau .zip.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn validate_cron_schedule(raw: &str) -> Result<String, String> {
+    if raw.chars().any(|c| matches!(c, '\n' | '\r' | '\0') || ((c as u32) < 0x20 && c != '\t') || c as u32 == 0x7f) {
+        return Err("Jadwal cron mengandung karakter kontrol tidak valid.".to_string());
+    }
+    let parts: Vec<&str> = raw.split_whitespace().collect();
+    if parts.len() != 5 {
+        return Err("Jadwal cron harus terdiri dari tepat 5 kolom (menit jam tanggal bulan hari).".to_string());
+    }
+    for part in &parts {
+        if part.is_empty()
+            || part.len() > 64
+            || !part
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, '*' | ',' | '/' | '-'))
+        {
+            return Err(format!("Kolom jadwal cron tidak valid: '{part}'"));
+        }
+    }
+    Ok(parts.join(" "))
+}
+
+pub fn validate_cron_command(raw: &str) -> Result<String, String> {
+    if raw.chars().any(|c| matches!(c, '\n' | '\r' | '\0') || ((c as u32) < 0x20 && c != '\t') || c as u32 == 0x7f) {
+        return Err("Perintah cron mengandung karakter tidak valid (newline/null dilarang).".to_string());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 500 {
+        return Err("Perintah cron harus berukuran antara 1 hingga 500 karakter.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn cron_human_label(schedule: &str) -> String {
+    let parts: Vec<&str> = schedule.split_whitespace().collect();
+    if parts.len() != 5 {
+        return "Jadwal kustom".to_string();
+    }
+    let (min, hour, dom, mon, dow) = (parts[0], parts[1], parts[2], parts[3], parts[4]);
+
+    if min == "*" && hour == "*" && dom == "*" && mon == "*" && dow == "*" {
+        return "Tiap menit".to_string();
+    }
+    if let Some(step) = min.strip_prefix("*/") {
+        if hour == "*" && dom == "*" && mon == "*" && dow == "*" && step.parse::<u32>().is_ok() {
+            return format!("Tiap {step} menit");
+        }
+    }
+    if min == "0" && hour == "*" && dom == "*" && mon == "*" && dow == "*" {
+        return "Tiap jam".to_string();
+    }
+    if min == "0" && dom == "*" && mon == "*" && dow == "*" {
+        if let Some(step) = hour.strip_prefix("*/") {
+            if step.parse::<u32>().is_ok() {
+                return format!("Tiap {step} jam");
+            }
+        }
+    }
+    if let (Ok(m), Ok(h)) = (min.parse::<u32>(), hour.parse::<u32>()) {
+        if m <= 59 && h <= 23 && mon == "*" {
+            if dom == "*" && dow == "*" {
+                return format!("Harian {h:02}:{m:02}");
+            }
+            if dom == "*" {
+                let day_name = match dow {
+                    "0" | "7" => Some("Minggu"),
+                    "1" => Some("Senin"),
+                    "2" => Some("Selasa"),
+                    "3" => Some("Rabu"),
+                    "4" => Some("Kamis"),
+                    "5" => Some("Jumat"),
+                    "6" => Some("Sabtu"),
+                    _ => None,
+                };
+                if let Some(day) = day_name {
+                    return format!("{day} {h:02}:{m:02}");
+                }
+            }
+            if dow == "*" {
+                if let Ok(d) = dom.parse::<u32>() {
+                    if (1..=31).contains(&d) {
+                        return format!("Tgl {d} {h:02}:{m:02}");
+                    }
+                }
+            }
+        }
+    }
+
+    "Jadwal kustom".to_string()
+}
+
+pub fn extract_cron_script_name(command: &str) -> String {
+    let mut skip_next = false;
+    for tok in command.split_whitespace() {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if tok == ">>" || tok == ">" || tok == "2>&1" || tok == "&&" || tok == ";" || tok == "|" {
+            break;
+        }
+        // Skip inline ENV=value assignments
+        if tok.contains('=') && !tok.starts_with('/') && !tok.starts_with('.') {
+            continue;
+        }
+        let clean = tok.trim_matches(|c| c == '"' || c == '\'');
+        let base = std::path::Path::new(clean)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(clean);
+        if matches!(base, "bash" | "sh" | "env" | "sudo" | "nice" | "ionice" | "timeout") {
+            if base == "timeout" {
+                skip_next = true;
+            }
+            continue;
+        }
+        if clean.starts_with('-') {
+            continue;
+        }
+        if !base.is_empty() {
+            return base.to_string();
+        }
+    }
+    command
+        .split_whitespace()
+        .next()
+        .unwrap_or("cron")
+        .chars()
+        .take(40)
+        .collect()
+}
+
+pub fn validate_site_slug(raw: &str) -> Result<String, String> {
+    let slug = raw.trim();
+    if slug.is_empty() || slug.len() > 32 {
+        return Err("Nama situs (slug) harus 1-32 karakter huruf kecil, angka, atau tanda hubung.".to_string());
+    }
+    let bytes = slug.as_bytes();
+    if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
+        return Err("Nama situs (slug) harus diawali huruf kecil atau angka (^[a-z0-9][a-z0-9-]{0,31}$).".to_string());
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+    {
+        return Err("Nama situs (slug) hanya boleh berisi huruf kecil (a-z), angka (0-9), dan tanda hubung (-).".to_string());
+    }
+    Ok(slug.to_string())
+}
+
+pub fn validate_site_hostname(raw: &str) -> Result<String, String> {
+    let host = raw.trim().to_ascii_lowercase();
+    if host.is_empty() {
+        return Ok(String::new());
+    }
+    if host.len() > 253
+        || !host.contains('.')
+        || host.chars().any(|c| {
+            c.is_whitespace()
+                || (c as u32) < 0x20
+                || matches!(c, '{' | '}' | ';' | '/' | '\\' | ':' | '"' | '\'' | '#')
+        })
+    {
+        return Err(
+            "Hostname tidak valid. Gunakan domain valid seperti 'blog.domain.com' tanpa protokol atau port."
+                .to_string(),
+        );
+    }
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return Err("Hostname mengandung label domain tidak valid.".to_string());
+        }
+        let b = label.as_bytes();
+        if !b[0].is_ascii_alphanumeric()
+            || !b[b.len() - 1].is_ascii_alphanumeric()
+            || !b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
+        {
+            return Err(
+                "Hostname hanya boleh berisi huruf, angka, titik, dan tanda hubung."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(host)
+}
+
+pub fn upsert_caddyfile_site_block(
+    existing: &str,
+    hostname: &str,
+    site_name: &str,
+    spa: bool,
+) -> String {
+    let block = if spa {
+        format!(
+            "http://{hostname} {{\n\tencode zstd gzip\n\troot * /srv/sites/{site_name}\n\ttry_files {{path}} /index.html\n\tfile_server\n}}\n"
+        )
+    } else {
+        format!(
+            "http://{hostname} {{\n\tencode zstd gzip\n\troot * /srv/sites/{site_name}\n\tfile_server\n}}\n"
+        )
+    };
+
+    let target_http = format!("http://{hostname}");
+    let lines: Vec<&str> = existing.lines().collect();
+    let mut out = String::with_capacity(existing.len() + block.len() + 16);
+    let mut replaced = false;
+    let mut i = 0;
+
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        let header_before_brace = trimmed.strip_suffix('{').map(str::trim);
+        let is_target_block = !replaced
+            && header_before_brace.is_some_and(|h| {
+                h.eq_ignore_ascii_case(&target_http) || h.eq_ignore_ascii_case(hostname)
+            });
+
+        if is_target_block {
+            out.push_str(&block);
+            replaced = true;
+            let mut depth = 0i32;
+            for ch in lines[i].chars() {
+                if ch == '{' {
+                    depth += 1;
+                } else if ch == '}' {
+                    depth -= 1;
+                }
+            }
+            i += 1;
+            while i < lines.len() && depth > 0 {
+                for ch in lines[i].chars() {
+                    if ch == '{' {
+                        depth += 1;
+                    } else if ch == '}' {
+                        depth -= 1;
+                    }
+                }
+                i += 1;
+            }
+            continue;
+        }
+
+        out.push_str(lines[i]);
+        out.push('\n');
+        i += 1;
+    }
+
+    if !replaced {
+        if !out.is_empty() && !out.ends_with("\n\n") {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push('\n');
+        }
+        out.push_str(&block);
+    }
+
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -387,6 +683,55 @@ pub struct FileRenameRequest {
 #[derive(Debug, Deserialize)]
 pub struct FileDeleteRequest {
     pub paths: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct EventReadRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ProcessesQuery {
+    #[serde(default)]
+    pub sort: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FileCompressRequest {
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub archive_name: Option<String>,
+    #[serde(default)]
+    pub dest_dir: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FileExtractRequest {
+    pub path: String,
+    #[serde(default)]
+    pub dest_dir: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CronCreateRequest {
+    pub schedule: String,
+    pub command: String,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CronUpdateRequest {
+    pub schedule: String,
+    pub command: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct RevokeAllSessionsRequest {
+    #[serde(default)]
+    pub keep_current: Option<bool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -771,6 +1116,215 @@ pub struct FilesDeleteResponse {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PanelEvent {
+    pub id: String,
+    pub ts: String,
+    pub level: String,
+    pub category: String,
+    pub title: String,
+    pub detail: String,
+    pub read: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventsResponse {
+    pub unread_count: usize,
+    pub events: Vec<PanelEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventReadResponse {
+    pub ok: bool,
+    pub unread_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventClearResponse {
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub name: String,
+    pub cpu_percent: f64,
+    pub mem_mb: f64,
+    pub mem_percent: f64,
+    pub status: String,
+    pub cmd: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContainerStatInfo {
+    pub name: String,
+    pub cpu_percent: f64,
+    pub mem_mb: f64,
+    pub mem_limit_bytes: u64,
+    pub cgroup_mem_safe: bool,
+    pub net_io: String,
+    pub pids: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcessesResponse {
+    pub timestamp: String,
+    pub sort: String,
+    pub processes: Vec<ProcessInfo>,
+    pub containers: Vec<ContainerStatInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileCompressResponse {
+    pub ok: bool,
+    pub path: String,
+    pub size_bytes: u64,
+    pub file_count: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileExtractResponse {
+    pub ok: bool,
+    pub dest_dir: String,
+    pub extracted_files: usize,
+    pub total_bytes: u64,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchiveEntryInfo {
+    pub path: String,
+    pub size_bytes: u64,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupInspectResponse {
+    pub filename: String,
+    pub size_bytes: u64,
+    pub total_entries: usize,
+    pub truncated: bool,
+    pub entries: Vec<ArchiveEntryInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CronJob {
+    pub id: String,
+    pub schedule: String,
+    pub human_label: String,
+    pub command: String,
+    pub enabled: bool,
+    pub script_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CronListResponse {
+    pub jobs: Vec<CronJob>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CronMutateResponse {
+    pub ok: bool,
+    pub job: CronJob,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CronDeleteResponse {
+    pub ok: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CronRunResponse {
+    pub ok: bool,
+    pub exit_code: i32,
+    pub output: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DockerUpdateResponse {
+    pub ok: bool,
+    pub name: String,
+    pub output: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DockerPruneResponse {
+    pub ok: bool,
+    pub reclaimed: String,
+    pub output: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkPortInfo {
+    pub proto: String,
+    pub address: String,
+    pub port: u16,
+    pub process: String,
+    pub known_service: String,
+    pub exposure: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkPortsResponse {
+    pub timestamp: String,
+    pub ports: Vec<NetworkPortInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionPublicInfo {
+    pub id: String,
+    pub current: bool,
+    pub created_at: String,
+    pub last_seen: String,
+    pub ip: String,
+    pub user_agent: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginAuditEntry {
+    pub ts: String,
+    pub ip: String,
+    pub user_agent: String,
+    pub ok: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthSessionsResponse {
+    pub auth_required: bool,
+    pub current_session_id: String,
+    pub sessions: Vec<SessionPublicInfo>,
+    pub recent_logins: Vec<LoginAuditEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevokeAllSessionsResponse {
+    pub ok: bool,
+    pub revoked: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevokeSessionResponse {
+    pub ok: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StaticSiteDeployResponse {
+    pub ok: bool,
+    pub site_name: String,
+    pub hostname: String,
+    pub spa: bool,
+    pub extracted_files: usize,
+    pub caddy_reloaded: bool,
+    pub cloudflare_hint: String,
+    pub message: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -820,9 +1374,72 @@ mod tests {
 
     #[test]
     fn test_log_sources_allowlist_has_new_services() {
-        for expected in ["n8n", "adguardhome", "vaultwarden", "stirling-pdf", "caddy", "cloudflared"] {
+        for expected in [
+            "n8n",
+            "adguardhome",
+            "vaultwarden",
+            "stirling-pdf",
+            "caddy",
+            "cloudflared",
+            "watchdog",
+            "obsidian-sync",
+        ] {
             assert!(is_allowed_log_source(expected));
         }
         assert!(!is_allowed_log_source("unknown-service"));
+    }
+
+    #[test]
+    fn test_cron_validation_and_human_labels() {
+        assert_eq!(validate_cron_schedule("*/10 * * * *").unwrap(), "*/10 * * * *");
+        assert_eq!(validate_cron_schedule("0  3\t* * *").unwrap(), "0 3 * * *");
+        assert_eq!(cron_human_label("*/10 * * * *"), "Tiap 10 menit");
+        assert_eq!(cron_human_label("0 3 * * *"), "Harian 03:00");
+        assert_eq!(cron_human_label("0 4 * * 0"), "Minggu 04:00");
+        assert_eq!(cron_human_label("15 2 1,15 * *"), "Jadwal kustom");
+
+        assert_eq!(
+            extract_cron_script_name("/home/server/scripts/backup-homeserver.sh >> /home/server/logs/backup.log 2>&1"),
+            "backup-homeserver.sh"
+        );
+
+        for bad in ["* * *", "* * * * * *", "*/10 * * * *\nid", "0 3 * * sun", "0 3 * * ;id"] {
+            assert!(validate_cron_schedule(bad).is_err(), "should reject: {bad}");
+        }
+        for bad_cmd in ["", "   ", "echo hi\nrm -rf /", "echo \0"] {
+            assert!(validate_cron_command(bad_cmd).is_err(), "should reject cmd: {bad_cmd:?}");
+        }
+    }
+
+    #[test]
+    fn test_backup_filename_and_site_validators() {
+        assert!(validate_backup_filename("poco-homeserver-20261223-030001.tar.gz").is_ok());
+        assert!(validate_backup_filename("snap.tgz").is_ok());
+        assert!(validate_backup_filename("snap.zip").is_ok());
+        for bad in ["../etc/passwd", "a/b.tar.gz", "snap.sh", "foo..bar.tar.gz", ""] {
+            assert!(validate_backup_filename(bad).is_err(), "should reject: {bad}");
+        }
+
+        assert!(validate_site_slug("my-blog-2026").is_ok());
+        for bad in ["", "-bad", "Upper", "a/b", "a_b", &"a".repeat(33)] {
+            assert!(validate_site_slug(bad).is_err(), "should reject slug: {bad}");
+        }
+
+        assert_eq!(validate_site_hostname("Blog.Example.COM").unwrap(), "blog.example.com");
+        assert_eq!(validate_site_hostname("").unwrap(), "");
+        for bad in ["localhost", "bad host.com", "a.com; {", "https://a.com", "a.com:7777", "-a.com"] {
+            assert!(validate_site_hostname(bad).is_err(), "should reject host: {bad}");
+        }
+
+        let initial = ":80 {\n\troot * /srv/sites/default\n\tfile_server\n}\n";
+        let added = upsert_caddyfile_site_block(initial, "app.example.com", "my-app", true);
+        assert!(added.contains("http://app.example.com {"));
+        assert!(added.contains("try_files {path} /index.html"));
+        assert!(validate_caddyfile_content(&added).is_ok());
+
+        let updated = upsert_caddyfile_site_block(&added, "app.example.com", "my-app-v2", false);
+        assert_eq!(updated.matches("http://app.example.com {").count(), 1);
+        assert!(updated.contains("/srv/sites/my-app-v2"));
+        assert!(!updated.contains("try_files"));
     }
 }

@@ -2483,6 +2483,7 @@ a {
 
 .toast--success { border-color: var(--accent-emerald-border); }
 .toast--error { border-color: var(--accent-red-border); }
+.toast--warning { border-color: var(--accent-amber-border); }
 .toast--info { border-color: var(--accent-blue-border); }
 
 .toast-icon {
@@ -2494,6 +2495,7 @@ a {
 
 .toast--success .toast-icon { color: var(--accent-emerald); }
 .toast--error .toast-icon { color: var(--accent-red); }
+.toast--warning .toast-icon { color: var(--accent-amber); }
 .toast--info .toast-icon { color: var(--accent-blue); }
 
 .toast-msg {
@@ -2522,6 +2524,364 @@ a {
 .toast-close svg {
   width: 14px;
   height: 14px;
+}
+
+/* ==========================================================================
+   v3.1.0 Components: Event Bell, Live Logs, Mini htop, Cron, Ports, Sessions, Site Wizard
+   ========================================================================== */
+
+/* Top Rail Event Bell */
+.events-bell-btn {
+  position: relative;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.events-bell-btn:hover:not(:disabled) {
+  border-color: var(--accent-primary-border);
+  color: var(--accent-primary);
+}
+
+.events-bell-btn.has-unread {
+  border-color: var(--accent-amber-border);
+  color: var(--accent-amber);
+}
+
+.bell-icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.events-unread-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 2px;
+  background-color: var(--btn-danger-bg);
+  color: var(--btn-danger-ink);
+  font-size: 0.625rem;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+  border: 1px solid var(--bg-sidebar);
+  pointer-events: none;
+}
+
+/* Events Center Modal */
+.events-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 16px;
+  background-color: var(--bg-surface);
+  border-bottom: 1px solid var(--border-divider);
+}
+
+.events-modal-body {
+  padding: 0;
+  max-height: 58vh;
+}
+
+.events-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.event-row {
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--border-divider);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.event-row:last-child {
+  border-bottom: none;
+}
+
+.event-row--unread {
+  background-color: var(--accent-primary-soft);
+}
+
+.event-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.event-row-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.event-row-time {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.event-row-title {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.event-row-detail {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Live Log Streaming Toolbar Upgrades */
+.log-source-select {
+  width: auto;
+  min-width: 200px;
+  max-width: 100%;
+}
+
+.log-filter-wrap {
+  min-width: 0;
+}
+
+.log-filter-input {
+  min-width: 185px;
+  max-width: 250px;
+}
+
+.log-live-btn {
+  gap: 6px;
+}
+
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.log-live-btn.is-live {
+  background-color: var(--accent-emerald-soft);
+  border-color: var(--accent-emerald-border);
+  color: var(--accent-emerald);
+  font-weight: 600;
+}
+
+.log-live-btn.is-live .live-dot {
+  background-color: var(--accent-emerald);
+  animation: livePulse 1.4s ease-in-out infinite;
+}
+
+@keyframes livePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.8); }
+}
+
+/* Mini htop Process & Container Monitor */
+.htop-toolbar {
+  gap: 8px;
+}
+
+.proc-cmd-cell {
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+/* Visual Cron Manager */
+.cron-schedule-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.cron-expr {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.cron-cmd-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cron-cmd-raw {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* Active Ports Inspector */
+.ports-toolbar {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--border-divider);
+  background-color: var(--bg-subtle-band);
+}
+
+.ports-search-wrap,
+.ports-filter-input {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Login Sessions & Recent Logins */
+.session-ua {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.session-times {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.recent-logins-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.login-history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px dashed var(--border-divider);
+  font-size: 0.75rem;
+}
+
+.login-history-row:last-child {
+  border-bottom: none;
+}
+
+.login-history-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.login-history-ip {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.login-history-sub {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+/* Backup Inspect Modal */
+.backup-inspect-body {
+  padding: 0;
+  max-height: 58vh;
+}
+
+.backup-inspect-path {
+  overflow-wrap: anywhere;
+  font-size: 0.75rem;
+}
+
+/* Checkbox Row & Site Deploy Wizard Dropzone */
+.checkbox-row {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.8125rem;
+  color: var(--text-primary);
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.checkbox-row .files-checkbox {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.site-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 20px 14px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-xs);
+  background-color: var(--bg-subtle-band);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-out),
+              background-color var(--duration-fast) var(--ease-out);
+}
+
+.site-dropzone:hover,
+.site-dropzone:focus-visible,
+.site-dropzone.is-dragover {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-primary-soft);
+}
+
+.site-dropzone.has-file {
+  border-style: solid;
+  border-color: var(--accent-emerald-border);
+  background-color: var(--accent-emerald-soft);
+}
+
+.site-dropzone svg {
+  width: 22px;
+  height: 22px;
+  color: var(--accent-primary);
+}
+
+.site-dropzone.has-file svg {
+  color: var(--accent-emerald);
+}
+
+.site-dropzone-label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.site-deploy-progress {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-divider);
+  background-color: var(--bg-subtle-band);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
 }
 
 /* ==========================================================================
@@ -2617,17 +2977,18 @@ a {
   #btn-menu-toggle,
   #btn-sidebar-close,
   #btn-mobile-refresh {
-    width: 44px;
-    height: 44px;
-    min-width: 44px;
-    min-height: 44px;
-    padding: 10px;
-  }
-
-  .theme-toggle-btn {
+    width: 40px;
+    height: 40px;
     min-width: 40px;
     min-height: 40px;
-    padding: 8px;
+    padding: 9px;
+  }
+
+  .theme-toggle-btn,
+  .events-bell-btn {
+    min-width: 38px;
+    min-height: 38px;
+    padding: 7px;
   }
 
   /* Slide-Out Side Drawer (< 820px) */
@@ -2839,6 +3200,26 @@ a {
     grid-column: 1 / -1;
     grid-row: 4;
     padding-top: 6px;
+  }
+
+  .log-toolbar-left,
+  .log-source-select,
+  .log-filter-wrap,
+  .log-filter-input {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .proc-cmd-cell {
+    max-width: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: right;
+  }
+
+  .session-times {
+    text-align: right;
   }
 
   .toast-container {

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::net::UdpSocket;
@@ -9,15 +9,22 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use sysinfo::{Disks, Networks, System};
+use sysinfo::{Disks, Networks, ProcessesToUpdate, System};
 
+use crate::archive::{self, ArchiveError, MAX_INSPECT_ENTRIES};
 use crate::models::{
-    is_allowed_action, is_allowed_log_source, is_allowed_service_action, is_allowed_systemd_unit,
-    validate_caddyfile_content, validate_docker_name, validate_http_url, validate_tailnet_host,
-    ActionResponse, BackupEntry, BackupsResponse, BatteryInfo, DiskInfo, DockerContainerInfo,
+    cron_human_label, extract_cron_script_name, is_allowed_action, is_allowed_compose_service,
+    is_allowed_log_source, is_allowed_service_action, is_allowed_systemd_unit,
+    upsert_caddyfile_site_block, validate_backup_filename, validate_caddyfile_content,
+    validate_cron_command, validate_cron_schedule, validate_docker_name, validate_http_url,
+    validate_site_hostname, validate_site_slug, validate_tailnet_host, ActionResponse,
+    ArchiveEntryInfo, BackupEntry, BackupInspectResponse, BackupsResponse, BatteryInfo,
+    ContainerStatInfo, CronDeleteResponse, CronJob, CronListResponse, CronMutateResponse,
+    CronRunResponse, DiskInfo, DockerContainerInfo, DockerPruneResponse, DockerUpdateResponse,
     HostingActionResponse, HostingContainerStatus, HostingSiteInfo, HostingStatusResponse,
-    HostingToggleResponse, LinksConfig, LinksRequest, LogsResponse, NetworkInfo, OverviewResponse,
-    PowerConfigRequest, PowerConfigResponse, RamInfo, ServicesResponse, SystemdServiceInfo,
+    HostingToggleResponse, LinksConfig, LinksRequest, LogsResponse, NetworkInfo, NetworkPortInfo,
+    NetworkPortsResponse, OverviewResponse, PowerConfigRequest, PowerConfigResponse, ProcessInfo,
+    ProcessesResponse, RamInfo, ServicesResponse, StaticSiteDeployResponse, SystemdServiceInfo,
     UpdateApplyResponse, UpdateCheckResponse, ZramInfo, APP_VERSION, SYSTEMD_UNITS,
 };
 
@@ -423,6 +430,549 @@ fn count_files_recursive(dir: &Path, depth: usize) -> usize {
 }
 
 // ---------------------------------------------------------------------------
+// v3.1.0 Helpers: Log Streaming, Redaction, Crontab, Docker Stats, Active Ports
+// ---------------------------------------------------------------------------
+
+pub fn log_file_path_for_source(source: &str) -> Option<PathBuf> {
+    let filename = match source {
+        "backup" => "backup.log",
+        "watchdog" => "watchdog.log",
+        "docker-maintenance" => "docker-maintenance.log",
+        "obsidian" | "obsidian-sync" => "obsidian-sync.log",
+        _ => return None,
+    };
+    Some(home_dir().join("logs").join(filename))
+}
+
+/// Returns `(program, args)` for live SSE log streaming (`tokio::process::Command`).
+pub fn build_live_log_stream_command(source: &str, lines: usize) -> Option<(String, Vec<String>)> {
+    let n = lines.clamp(1, 200).to_string();
+    match source {
+        "hermes-webui" | "hermes-gateway" | "poco-panel" => Some((
+            "journalctl".to_string(),
+            vec![
+                "-u".to_string(),
+                source.to_string(),
+                "-n".to_string(),
+                n,
+                "-f".to_string(),
+                "--no-pager".to_string(),
+            ],
+        )),
+        "9router" | "uptime-kuma" | "caddy" | "cloudflared" | "n8n" | "adguardhome"
+        | "vaultwarden" | "stirling-pdf" => Some((
+            "docker".to_string(),
+            vec![
+                "logs".to_string(),
+                "--tail".to_string(),
+                n,
+                "-f".to_string(),
+                source.to_string(),
+            ],
+        )),
+        _ => log_file_path_for_source(source).map(|p| {
+            (
+                "tail".to_string(),
+                vec![
+                    "-n".to_string(),
+                    n,
+                    "-F".to_string(),
+                    p.to_string_lossy().to_string(),
+                ],
+            )
+        }),
+    }
+}
+
+pub fn demo_stream_line(source: &str, tick: u64) -> String {
+    let ts = now_iso();
+    match source {
+        "9router" => match tick % 3 {
+            0 => format!("{ts} [INFO] POST /v1/chat/completions combo=hermes-auto 200 OK (latency={}ms)", 240 + (tick % 9) * 18),
+            1 => format!("{ts} [INFO] Token optimizer active (RTK compression saved 29% tokens)"),
+            _ => format!("{ts} [INFO] Health probe /v1/models 200 OK (SQLite WAL healthy)"),
+        },
+        "hermes-webui" => format!("{ts} [INFO] WebSocket heartbeat OK (active sessions={}, mem=312MB)", 1 + (tick % 3)),
+        "hermes-gateway" => format!("{ts} [INFO] Gateway tick #{} completed cleanly (0 pending tasks)", tick + 1),
+        "uptime-kuma" => format!("{ts} [INFO] Monitor check [9Router, Hermes, Vaultwarden] ALL UP (avg {}ms)", 8 + (tick % 6)),
+        "caddy" => format!("{ts} [INFO] GET https://site.example.com/ 200 OK (zstd, 1.4ms)"),
+        "cloudflared" => format!("{ts} [INFO] Tunnel keepalive ACK connIndex={} location=sin01", tick % 4),
+        "n8n" => format!("{ts} [INFO] Workflow scheduler poll OK (next run in 14m)"),
+        "adguardhome" => format!("{ts} [INFO] DNS query ads.tracker.invalid -> BLOCKED (0.8ms)"),
+        "vaultwarden" => format!("{ts} [INFO] GET /alive 200 OK (SQLite WAL checkpoint clean)"),
+        "stirling-pdf" => format!("{ts} [INFO] JVM heap usage 142MB / 384MB (idle)"),
+        "backup" => format!("[{ts}] Backup health check OK — rclone remote reachable"),
+        "watchdog" => format!("[{ts}] Battery 52%, temp 32.4C, bypass=1 (healthy)"),
+        "docker-maintenance" => format!("[{ts}] Storage usage 12.5% — no dangling images detected"),
+        "obsidian" | "obsidian-sync" => {
+            format!("[{ts}] Git pull/push Obsidian vault: already up to date")
+        }
+        _ => format!("{ts} [INFO] POCO Panel telemetry tick #{} OK (mode=demo)", tick + 1),
+    }
+}
+
+/// Redacts sensitive CLI flags (`--token`, `--password`, `PASSWORD=`, `API_KEY=`, `Bearer`, etc.)
+/// before returning process command lines in `/api/processes`.
+pub fn redact_sensitive_cmd(cmd: &str) -> String {
+    let mut out = Vec::new();
+    let mut redact_next = false;
+
+    for token in cmd.split_whitespace() {
+        if redact_next {
+            out.push("[REDACTED]".to_string());
+            redact_next = false;
+            continue;
+        }
+        let lower = token.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "--token"
+                | "-t"
+                | "--password"
+                | "--pass"
+                | "--api-key"
+                | "--apikey"
+                | "--secret"
+                | "bearer"
+        ) {
+            out.push(token.to_string());
+            redact_next = true;
+            continue;
+        }
+        if let Some((k, _v)) = token.split_once('=') {
+            let k_upper = k.to_ascii_uppercase();
+            if k_upper.contains("PASSWORD")
+                || k_upper.contains("PASSWD")
+                || k_upper.contains("TOKEN")
+                || k_upper.contains("API_KEY")
+                || k_upper.contains("APIKEY")
+                || k_upper.contains("SECRET")
+                || k_upper == "--TOKEN"
+                || k_upper == "--PASSWORD"
+                || k_upper == "--API-KEY"
+            {
+                out.push(format!("{k}=[REDACTED]"));
+                continue;
+            }
+        }
+        out.push(token.to_string());
+    }
+
+    let joined = out.join(" ");
+    if joined.chars().count() > 180 {
+        let truncated: String = joined.chars().take(177).collect();
+        format!("{truncated}...")
+    } else {
+        joined
+    }
+}
+
+pub fn parse_docker_mem_mb(raw_usage: &str) -> f64 {
+    let used_part = raw_usage.split('/').next().unwrap_or("").trim();
+    let mut num_end = 0;
+    for (i, ch) in used_part.char_indices() {
+        if ch.is_ascii_digit() || ch == '.' {
+            num_end = i + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let val: f64 = used_part[..num_end].parse().unwrap_or(0.0);
+    let unit = used_part[num_end..].trim().to_ascii_lowercase();
+    let mb = match unit.as_str() {
+        "gib" => val * 1024.0,
+        "gb" => val * 1000.0,
+        "mib" | "mb" => val,
+        "kib" => val / 1024.0,
+        "kb" => val / 1000.0,
+        "b" => val / (1024.0 * 1024.0),
+        _ => val,
+    };
+    (mb * 10.0).round() / 10.0
+}
+
+pub fn parse_docker_reclaimed(output: &str) -> String {
+    let mut parts = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Total reclaimed space:") {
+            let val = rest.trim();
+            if !val.is_empty() {
+                parts.push(val.to_string());
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("Total:") {
+            let val = rest.trim();
+            if !val.is_empty() {
+                parts.push(val.to_string());
+            }
+        }
+    }
+    if parts.is_empty() {
+        "0B".to_string()
+    } else if parts.len() == 1 {
+        parts[0].clone()
+    } else {
+        // Prefer non-zero value or join distinct values
+        let nonzero: Vec<String> = parts
+            .iter()
+            .filter(|s| s.as_str() != "0B")
+            .cloned()
+            .collect();
+        if nonzero.is_empty() {
+            "0B".to_string()
+        } else {
+            nonzero.join(" + ")
+        }
+    }
+}
+
+pub fn map_known_port(port: u16) -> &'static str {
+    match port {
+        53 => "AdGuard Home DNS",
+        22 | 2222 => "OpenSSH Server",
+        1455 => "9Router OAuth Callback",
+        3000 => "AdGuard Home Setup",
+        3001 => "Uptime Kuma",
+        3080 => "AdGuard Home Web",
+        5678 => "n8n Automation",
+        7777 => "POCO Panel",
+        8080 => "Caddy HTTP",
+        8082 => "Stirling PDF",
+        8222 => "Vaultwarden",
+        8787 => "Hermes WebUI",
+        20128 => "9Router AI Gateway",
+        _ => "",
+    }
+}
+
+pub fn classify_port_exposure(address: &str) -> &'static str {
+    let clean = address
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split('%')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if clean == "127.0.0.1"
+        || clean == "::1"
+        || clean == "localhost"
+        || clean.starts_with("127.")
+    {
+        return "local";
+    }
+    if clean == "0.0.0.0" || clean == "*" || clean == "::" || clean.is_empty() {
+        return "public";
+    }
+    // Check RFC1918 LAN & Tailscale CGNAT (100.64.0.0/10)
+    if let Ok(ip) = clean.parse::<std::net::Ipv4Addr>() {
+        let [a, b, _, _] = ip.octets();
+        if a == 10
+            || (a == 192 && b == 168)
+            || (a == 172 && (16..=31).contains(&b))
+            || (a == 100 && (64..=127).contains(&b))
+        {
+            return "lan";
+        }
+        if a == 127 {
+            return "local";
+        }
+    }
+    if clean.starts_with("fe80:") || clean.starts_with("fd") || clean.starts_with("fc") {
+        return "lan";
+    }
+    "public"
+}
+
+fn split_ss_addr_port(local_col: &str) -> Option<(String, u16)> {
+    let idx = local_col.rfind(':')?;
+    let raw_addr = &local_col[..idx];
+    let port: u16 = local_col[idx + 1..].parse().ok()?;
+    let addr = raw_addr
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split('%')
+        .next()
+        .unwrap_or(raw_addr)
+        .to_string();
+    let normalized_addr = if addr == "*" {
+        "0.0.0.0".to_string()
+    } else {
+        addr
+    };
+    Some((normalized_addr, port))
+}
+
+fn extract_ss_process(rest: &str) -> String {
+    if let Some(pos) = rest.find("users:((\"") {
+        let after = &rest[pos + 9..];
+        if let Some(end) = after.find('"') {
+            return after[..end].to_string();
+        }
+    }
+    String::new()
+}
+
+pub fn parse_ss_output(raw: &str) -> Vec<NetworkPortInfo> {
+    let mut seen: HashSet<(String, String, u16)> = HashSet::new();
+    let mut ports = Vec::new();
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("Netid") {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split_whitespace().collect();
+        if cols.len() < 5 {
+            continue;
+        }
+        let proto = cols[0].to_ascii_lowercase();
+        if !(proto.starts_with("tcp") || proto.starts_with("udp")) {
+            continue;
+        }
+        let state = cols[1];
+        if proto.starts_with("tcp") && state != "LISTEN" {
+            continue;
+        }
+        let local_col = cols[4];
+        let Some((address, port)) = split_ss_addr_port(local_col) else {
+            continue;
+        };
+        let norm_proto = if proto.starts_with("udp") {
+            "udp".to_string()
+        } else {
+            "tcp".to_string()
+        };
+        let key = (norm_proto.clone(), address.clone(), port);
+        if !seen.insert(key) {
+            continue;
+        }
+        let process = if cols.len() >= 7 {
+            extract_ss_process(&cols[6..].join(" "))
+        } else {
+            String::new()
+        };
+        let exposure = classify_port_exposure(&address).to_string();
+        let known_service = map_known_port(port).to_string();
+
+        ports.push(NetworkPortInfo {
+            proto: norm_proto,
+            address,
+            port,
+            process,
+            known_service,
+            exposure,
+        });
+    }
+
+    ports.sort_by(|a, b| {
+        a.port
+            .cmp(&b.port)
+            .then_with(|| a.proto.cmp(&b.proto))
+            .then_with(|| a.address.cmp(&b.address))
+    });
+    ports
+}
+
+pub fn crontab_job_id(schedule: &str, command: &str, occurrence: usize) -> String {
+    let mut hash: u32 = 0x811c_9dc5;
+    for b in format!("{schedule}\0{command}\0{occurrence}").as_bytes() {
+        hash ^= *b as u32;
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    format!("c_{hash:08x}")
+}
+
+const CRON_DISABLED_PREFIX: &str = "# [DISABLED] ";
+
+#[derive(Debug, Clone)]
+enum CrontabEntryLine {
+    Raw(String),
+    Job {
+        id: String,
+        schedule: String,
+        command: String,
+        enabled: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct CrontabDoc {
+    lines: Vec<CrontabEntryLine>,
+}
+
+impl CrontabDoc {
+    fn parse(raw: &str) -> Self {
+        let mut lines = Vec::new();
+        let mut seen_counts: HashMap<(String, String), usize> = HashMap::new();
+
+        for raw_line in raw.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() {
+                lines.push(CrontabEntryLine::Raw(raw_line.to_string()));
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix(CRON_DISABLED_PREFIX) {
+                if let Some((sched, cmd)) = split_cron_line(rest) {
+                    let occ = seen_counts
+                        .entry((sched.clone(), cmd.clone()))
+                        .and_modify(|c| *c += 1)
+                        .or_insert(0);
+                    let id = crontab_job_id(&sched, &cmd, *occ);
+                    lines.push(CrontabEntryLine::Job {
+                        id,
+                        schedule: sched,
+                        command: cmd,
+                        enabled: false,
+                    });
+                    continue;
+                }
+            }
+            if trimmed.starts_with('#') || trimmed.starts_with('@') {
+                lines.push(CrontabEntryLine::Raw(raw_line.to_string()));
+                continue;
+            }
+            // Env var lines like PATH=/usr/bin:...
+            if let Some((k, _)) = trimmed.split_once('=') {
+                if !k.contains(char::is_whitespace)
+                    && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    lines.push(CrontabEntryLine::Raw(raw_line.to_string()));
+                    continue;
+                }
+            }
+            if let Some((sched, cmd)) = split_cron_line(trimmed) {
+                let occ = seen_counts
+                    .entry((sched.clone(), cmd.clone()))
+                    .and_modify(|c| *c += 1)
+                    .or_insert(0);
+                let id = crontab_job_id(&sched, &cmd, *occ);
+                lines.push(CrontabEntryLine::Job {
+                    id,
+                    schedule: sched,
+                    command: cmd,
+                    enabled: true,
+                });
+            } else {
+                lines.push(CrontabEntryLine::Raw(raw_line.to_string()));
+            }
+        }
+
+        Self { lines }
+    }
+
+    fn to_crontab_string(&self) -> String {
+        let mut out = String::new();
+        for entry in &self.lines {
+            match entry {
+                CrontabEntryLine::Raw(s) => {
+                    out.push_str(s);
+                    out.push('\n');
+                }
+                CrontabEntryLine::Job {
+                    schedule,
+                    command,
+                    enabled,
+                    ..
+                } => {
+                    if *enabled {
+                        out.push_str(&format!("{schedule} {command}\n"));
+                    } else {
+                        out.push_str(&format!("{CRON_DISABLED_PREFIX}{schedule} {command}\n"));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn jobs(&self) -> Vec<CronJob> {
+        self.lines
+            .iter()
+            .filter_map(|l| match l {
+                CrontabEntryLine::Job {
+                    id,
+                    schedule,
+                    command,
+                    enabled,
+                } => Some(build_cron_job(id.clone(), schedule.clone(), command.clone(), *enabled)),
+                CrontabEntryLine::Raw(_) => None,
+            })
+            .collect()
+    }
+
+    fn recalculate_ids(&mut self) {
+        let mut seen_counts: HashMap<(String, String), usize> = HashMap::new();
+        for entry in &mut self.lines {
+            if let CrontabEntryLine::Job {
+                id,
+                schedule,
+                command,
+                ..
+            } = entry
+            {
+                let occ = seen_counts
+                    .entry((schedule.clone(), command.clone()))
+                    .and_modify(|c| *c += 1)
+                    .or_insert(0);
+                *id = crontab_job_id(schedule, command, *occ);
+            }
+        }
+    }
+}
+
+fn split_cron_line(line: &str) -> Option<(String, String)> {
+    let mut fields = Vec::with_capacity(5);
+    let mut rest = line.trim();
+    for _ in 0..5 {
+        let idx = rest.find(char::is_whitespace)?;
+        fields.push(&rest[..idx]);
+        rest = rest[idx..].trim_start();
+    }
+    let sched_raw = fields.join(" ");
+    let sched = validate_cron_schedule(&sched_raw).ok()?;
+    let cmd = validate_cron_command(rest).ok()?;
+    Some((sched, cmd))
+}
+
+fn build_cron_job(id: String, schedule: String, command: String, enabled: bool) -> CronJob {
+    let human_label = cron_human_label(&schedule);
+    let script_name = extract_cron_script_name(&command);
+    CronJob {
+        id,
+        schedule,
+        human_label,
+        command,
+        enabled,
+        script_name,
+    }
+}
+
+fn map_archive_err(err: ArchiveError) -> DriverError {
+    match err {
+        ArchiveError::BadRequest(m) => DriverError::Validation(m),
+        ArchiveError::Forbidden(m) => DriverError::Forbidden(m),
+        ArchiveError::LimitExceeded(m) => DriverError::Validation(m),
+        ArchiveError::Internal(m) => DriverError::Execution(m),
+    }
+}
+
+pub enum BackupDownload {
+    File {
+        file: fs::File,
+        size_bytes: u64,
+        content_type: &'static str,
+        filename: String,
+    },
+    Bytes {
+        data: Vec<u8>,
+        content_type: &'static str,
+        filename: String,
+    },
+}
+
+// ---------------------------------------------------------------------------
 // Driver Trait & Implementations
 // ---------------------------------------------------------------------------
 
@@ -437,13 +987,44 @@ pub trait SystemDriver: Send + Sync {
     fn control_docker(&self, name: &str, action: &str) -> Result<DockerContainerInfo, DriverError>;
     fn get_logs(&self, source: &str, lines: usize) -> Result<LogsResponse, DriverError>;
     fn get_backups(&self) -> BackupsResponse;
+    fn download_backup(&self, filename: &str) -> Result<BackupDownload, DriverError>;
+    fn inspect_backup(&self, filename: &str) -> Result<BackupInspectResponse, DriverError>;
     fn run_action(&self, action: &str) -> Result<ActionResponse, DriverError>;
     fn get_hosting_status(&self) -> HostingStatusResponse;
     fn save_caddyfile(&self, content: &str) -> Result<HostingActionResponse, DriverError>;
     fn reload_caddy(&self) -> Result<HostingActionResponse, DriverError>;
     fn toggle_hosting(&self, enabled: bool) -> Result<HostingToggleResponse, DriverError>;
+    fn deploy_static_site(
+        &self,
+        name: &str,
+        hostname: &str,
+        spa: bool,
+        upload_filename: &str,
+        file_bytes: &[u8],
+    ) -> Result<StaticSiteDeployResponse, DriverError>;
     fn check_update(&self) -> UpdateCheckResponse;
     fn apply_update(&self) -> Result<UpdateApplyResponse, DriverError>;
+    fn get_processes(&self, sort: &str) -> ProcessesResponse;
+    fn list_cron(&self) -> Result<CronListResponse, DriverError>;
+    fn add_cron(
+        &self,
+        schedule: &str,
+        command: &str,
+        enabled: bool,
+    ) -> Result<CronMutateResponse, DriverError>;
+    fn update_cron(
+        &self,
+        id: &str,
+        schedule: &str,
+        command: &str,
+        enabled: bool,
+    ) -> Result<CronMutateResponse, DriverError>;
+    fn toggle_cron(&self, id: &str) -> Result<CronMutateResponse, DriverError>;
+    fn delete_cron(&self, id: &str) -> Result<CronDeleteResponse, DriverError>;
+    fn run_cron(&self, id: &str) -> Result<CronRunResponse, DriverError>;
+    fn update_docker_service(&self, name: &str) -> Result<DockerUpdateResponse, DriverError>;
+    fn prune_docker(&self) -> Result<DockerPruneResponse, DriverError>;
+    fn get_network_ports(&self) -> NetworkPortsResponse;
 }
 
 // ---------------------------------------------------------------------------
@@ -468,10 +1049,12 @@ struct DemoState {
     tunnel_configured: bool,
     caddyfile: String,
     sites: Vec<HostingSiteInfo>,
+    cron_jobs: Vec<CronJob>,
 }
 
 pub struct DemoSystemDriver {
     state: Mutex<DemoState>,
+    demo_sites_dir: Option<tempfile::TempDir>,
 }
 
 impl Default for DemoSystemDriver {
@@ -622,6 +1205,22 @@ impl DemoSystemDriver {
             ],
         );
         logs.insert(
+            "watchdog".to_string(),
+            vec![
+                "[2026-12-23 11:40:00] Battery 52%, temp 32.4C, status=Not charging, bypass=1 (OK)"
+                    .to_string(),
+                "[2026-12-23 11:50:00] Battery 52%, temp 32.6C, status=Not charging, bypass=1 (OK)"
+                    .to_string(),
+            ],
+        );
+        let obsidian_lines = vec![
+            "[2026-12-23 11:45:01] Menjalankan sinkronisasi dua arah vault ~/second-brain..."
+                .to_string(),
+            "[2026-12-23 11:45:02] Already up to date (0 konflik).".to_string(),
+        ];
+        logs.insert("obsidian".to_string(), obsidian_lines.clone());
+        logs.insert("obsidian-sync".to_string(), obsidian_lines);
+        logs.insert(
             "poco-panel".to_string(),
             vec![
                 "2026-12-23 11:55:00 [INFO] POCO Panel (Rust/Axum) running on 127.0.0.1:7777 (mode=demo)".to_string(),
@@ -661,6 +1260,18 @@ impl DemoSystemDriver {
             },
         ];
 
+        let demo_cron_raw = concat!(
+            "0 3 * * * /home/server/scripts/backup-homeserver.sh >> /home/server/logs/backup.log 2>&1\n",
+            "*/10 * * * * /home/server/scripts/battery-watchdog.sh\n",
+            "*/15 * * * * /home/server/scripts/obsidian-sync.sh >> /home/server/logs/obsidian-sync.log 2>&1\n",
+            "0 4 * * 0 /home/server/scripts/docker-maintenance.sh >> /home/server/logs/docker-maintenance.log 2>&1\n",
+        );
+        let cron_jobs = CrontabDoc::parse(demo_cron_raw).jobs();
+        let demo_sites_dir = tempfile::Builder::new()
+            .prefix("poco-panel-demo-sites-")
+            .tempdir()
+            .ok();
+
         Self {
             state: Mutex::new(DemoState {
                 started_at: Instant::now(),
@@ -680,7 +1291,9 @@ impl DemoSystemDriver {
                 tunnel_configured: true,
                 caddyfile: default_caddyfile,
                 sites,
+                cron_jobs,
             }),
+            demo_sites_dir,
         }
     }
 
@@ -1120,6 +1733,611 @@ impl SystemDriver for DemoSystemDriver {
             ),
             restarting: false,
         })
+    }
+
+    fn download_backup(&self, filename: &str) -> Result<BackupDownload, DriverError> {
+        let valid_name = validate_backup_filename(filename).map_err(DriverError::Validation)?;
+        let exists = {
+            let st = self.state.lock().unwrap();
+            st.backups.iter().any(|b| b.filename == valid_name)
+        };
+        if !exists {
+            return Err(DriverError::NotFound(format!(
+                "Arsip backup '{valid_name}' tidak ditemukan."
+            )));
+        }
+        let data = archive::build_demo_backup_tar_gz(&valid_name).map_err(map_archive_err)?;
+        let content_type = if valid_name.to_ascii_lowercase().ends_with(".zip") {
+            "application/zip"
+        } else {
+            "application/gzip"
+        };
+        Ok(BackupDownload::Bytes {
+            data,
+            content_type,
+            filename: valid_name,
+        })
+    }
+
+    fn inspect_backup(&self, filename: &str) -> Result<BackupInspectResponse, DriverError> {
+        let valid_name = validate_backup_filename(filename).map_err(DriverError::Validation)?;
+        let entry = {
+            let st = self.state.lock().unwrap();
+            st.backups.iter().find(|b| b.filename == valid_name).cloned()
+        };
+        let Some(backup) = entry else {
+            return Err(DriverError::NotFound(format!(
+                "Arsip backup '{valid_name}' tidak ditemukan."
+            )));
+        };
+
+        let entries = vec![
+            ArchiveEntryInfo {
+                path: "9router/".to_string(),
+                size_bytes: 0,
+                is_dir: true,
+            },
+            ArchiveEntryInfo {
+                path: "9router/db.sqlite".to_string(),
+                size_bytes: 4_812_800,
+                is_dir: false,
+            },
+            ArchiveEntryInfo {
+                path: "vaultwarden/".to_string(),
+                size_bytes: 0,
+                is_dir: true,
+            },
+            ArchiveEntryInfo {
+                path: "vaultwarden/db.sqlite3".to_string(),
+                size_bytes: 2_621_440,
+                is_dir: false,
+            },
+            ArchiveEntryInfo {
+                path: "n8n/".to_string(),
+                size_bytes: 0,
+                is_dir: true,
+            },
+            ArchiveEntryInfo {
+                path: "n8n/database.sqlite".to_string(),
+                size_bytes: 6_291_456,
+                is_dir: false,
+            },
+            ArchiveEntryInfo {
+                path: "adguard/".to_string(),
+                size_bytes: 0,
+                is_dir: true,
+            },
+            ArchiveEntryInfo {
+                path: "adguard/AdGuardHome.yaml".to_string(),
+                size_bytes: 18_432,
+                is_dir: false,
+            },
+            ArchiveEntryInfo {
+                path: ".hermes/".to_string(),
+                size_bytes: 0,
+                is_dir: true,
+            },
+            ArchiveEntryInfo {
+                path: ".hermes/config.yaml".to_string(),
+                size_bytes: 4_210,
+                is_dir: false,
+            },
+        ];
+
+        Ok(BackupInspectResponse {
+            filename: backup.filename,
+            size_bytes: backup.size_bytes,
+            total_entries: entries.len(),
+            truncated: false,
+            entries,
+        })
+    }
+
+    fn deploy_static_site(
+        &self,
+        name: &str,
+        hostname: &str,
+        spa: bool,
+        upload_filename: &str,
+        file_bytes: &[u8],
+    ) -> Result<StaticSiteDeployResponse, DriverError> {
+        let slug = validate_site_slug(name).map_err(DriverError::Validation)?;
+        let clean_host = validate_site_hostname(hostname).map_err(DriverError::Validation)?;
+        let lower_up = upload_filename.trim().to_ascii_lowercase();
+        let is_zip = lower_up.ends_with(".zip");
+        let is_html = lower_up.ends_with(".html") || lower_up.ends_with(".htm");
+        if !is_zip && !is_html {
+            return Err(DriverError::Validation(
+                "Berkas unggahan situs harus berupa arsip .zip atau berkas .html.".to_string(),
+            ));
+        }
+        if file_bytes.is_empty() {
+            return Err(DriverError::Validation(
+                "Berkas unggahan situs tidak boleh kosong.".to_string(),
+            ));
+        }
+
+        let base_sites_dir = self
+            .demo_sites_dir
+            .as_ref()
+            .map(|d| d.path().to_path_buf())
+            .unwrap_or_else(|| std::env::temp_dir().join("poco-panel-demo-sites"));
+        fs::create_dir_all(&base_sites_dir)
+            .map_err(|e| DriverError::Execution(format!("Gagal menyiapkan folder sites demo: {e}")))?;
+
+        let staging = tempfile::Builder::new()
+            .prefix(&format!(".staging-{slug}-"))
+            .tempdir_in(&base_sites_dir)
+            .map_err(|e| DriverError::Execution(format!("Gagal membuat folder staging: {e}")))?;
+
+        let extracted_files = if is_zip {
+            archive::extract_zip_bytes(file_bytes, staging.path(), true)
+                .map_err(map_archive_err)?
+                .extracted_files
+        } else {
+            fs::write(staging.path().join("index.html"), file_bytes)
+                .map_err(|e| DriverError::Execution(format!("Gagal menyimpan index.html: {e}")))?;
+            1
+        };
+
+        let target_dir = base_sites_dir.join(&slug);
+        if target_dir.exists() {
+            let _ = fs::remove_dir_all(&target_dir);
+        }
+        let staged_path = staging.keep();
+        if let Err(e) = fs::rename(&staged_path, &target_dir) {
+            let _ = fs::remove_dir_all(&staged_path);
+            return Err(DriverError::Execution(format!(
+                "Gagal memindahkan hasil deploy situs: {e}"
+            )));
+        }
+
+        let mut st = self.state.lock().unwrap();
+        let mut caddy_reloaded = false;
+        if !clean_host.is_empty() {
+            let updated_cf = upsert_caddyfile_site_block(&st.caddyfile, &clean_host, &slug, spa);
+            validate_caddyfile_content(&updated_cf).map_err(DriverError::Validation)?;
+            st.caddyfile = updated_cf;
+            caddy_reloaded = st.caddy_running;
+            st.logs.entry("caddy".to_string()).or_default().push(format!(
+                "{} [INFO] Static site '{slug}' ({clean_host}, spa={spa}) di-deploy & Caddy di-reload (mode demo)",
+                now_iso()
+            ));
+        }
+
+        if let Some(existing) = st.sites.iter_mut().find(|s| s.name == slug) {
+            existing.files_count = extracted_files;
+        } else {
+            st.sites.push(HostingSiteInfo {
+                name: slug.clone(),
+                files_count: extracted_files,
+            });
+            st.sites.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+
+        let cloudflare_hint = if clean_host.is_empty() {
+            format!(
+                "Situs tersimpan di /srv/sites/{slug}. Tambahkan domain di Caddyfile dan arahkan Cloudflare Tunnel ke http://caddy:80."
+            )
+        } else {
+            format!(
+                "Tambahkan Public Hostname '{clean_host}' -> Service 'http://caddy:80' di Cloudflare Zero Trust Tunnel."
+            )
+        };
+
+        Ok(StaticSiteDeployResponse {
+            ok: true,
+            site_name: slug.clone(),
+            hostname: clean_host.clone(),
+            spa,
+            extracted_files,
+            caddy_reloaded,
+            cloudflare_hint,
+            message: if clean_host.is_empty() {
+                format!("[DEMO] Situs '{slug}' berhasil di-deploy ({extracted_files} berkas).")
+            } else {
+                format!(
+                    "[DEMO] Situs '{slug}' ({clean_host}) berhasil di-deploy ({extracted_files} berkas) dan Caddyfile diperbarui."
+                )
+            },
+        })
+    }
+
+    fn get_processes(&self, sort: &str) -> ProcessesResponse {
+        let sort_key = if sort.eq_ignore_ascii_case("mem") {
+            "mem"
+        } else {
+            "cpu"
+        };
+
+        let mut processes = vec![
+            ProcessInfo {
+                pid: 1420,
+                name: "hermes-webui".to_string(),
+                cpu_percent: 3.4,
+                mem_mb: 312.4,
+                mem_percent: 4.1,
+                status: "Run".to_string(),
+                cmd: "python3 -m hermes_webui --host 127.0.0.1 --port 8787".to_string(),
+            },
+            ProcessInfo {
+                pid: 2104,
+                name: "java".to_string(),
+                cpu_percent: 1.8,
+                mem_mb: 284.6,
+                mem_percent: 3.7,
+                status: "Sleep".to_string(),
+                cmd: "java -Xmx384m -jar /app/Stirling-PDF.jar".to_string(),
+            },
+            ProcessInfo {
+                pid: 1982,
+                name: "node".to_string(),
+                cpu_percent: 2.6,
+                mem_mb: 248.2,
+                mem_percent: 3.2,
+                status: "Run".to_string(),
+                cmd: "node --max-old-space-size=512 /usr/local/bin/n8n start".to_string(),
+            },
+            ProcessInfo {
+                pid: 1650,
+                name: "node".to_string(),
+                cpu_percent: 2.1,
+                mem_mb: 164.8,
+                mem_percent: 2.1,
+                status: "Sleep".to_string(),
+                cmd: "node /app/server.js --port 20128".to_string(),
+            },
+            ProcessInfo {
+                pid: 1511,
+                name: "hermes-gateway".to_string(),
+                cpu_percent: 1.1,
+                mem_mb: 148.2,
+                mem_percent: 1.9,
+                status: "Sleep".to_string(),
+                cmd: "python3 -m hermes_gateway --daemon".to_string(),
+            },
+            ProcessInfo {
+                pid: 1120,
+                name: "dockerd".to_string(),
+                cpu_percent: 0.9,
+                mem_mb: 96.5,
+                mem_percent: 1.3,
+                status: "Sleep".to_string(),
+                cmd: "/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock"
+                    .to_string(),
+            },
+            ProcessInfo {
+                pid: 2215,
+                name: "AdGuardHome".to_string(),
+                cpu_percent: 0.8,
+                mem_mb: 68.4,
+                mem_percent: 0.9,
+                status: "Sleep".to_string(),
+                cmd: "/opt/adguardhome/AdGuardHome --no-check-update -c /opt/adguardhome/conf/AdGuardHome.yaml".to_string(),
+            },
+            ProcessInfo {
+                pid: 2308,
+                name: "vaultwarden".to_string(),
+                cpu_percent: 0.4,
+                mem_mb: 52.1,
+                mem_percent: 0.7,
+                status: "Sleep".to_string(),
+                cmd: "/vaultwarden".to_string(),
+            },
+            ProcessInfo {
+                pid: 1840,
+                name: "caddy".to_string(),
+                cpu_percent: 0.5,
+                mem_mb: 44.3,
+                mem_percent: 0.6,
+                status: "Sleep".to_string(),
+                cmd: "caddy run --config /etc/caddy/Caddyfile --adapter caddyfile".to_string(),
+            },
+            ProcessInfo {
+                pid: 980,
+                name: "poco-panel".to_string(),
+                cpu_percent: 0.3,
+                mem_mb: 18.2,
+                mem_percent: 0.2,
+                status: "Sleep".to_string(),
+                cmd: "/usr/local/bin/poco-panel".to_string(),
+            },
+        ];
+
+        if sort_key == "mem" {
+            processes.sort_by(|a, b| {
+                b.mem_mb
+                    .total_cmp(&a.mem_mb)
+                    .then_with(|| b.cpu_percent.total_cmp(&a.cpu_percent))
+            });
+        } else {
+            processes.sort_by(|a, b| {
+                b.cpu_percent
+                    .total_cmp(&a.cpu_percent)
+                    .then_with(|| b.mem_mb.total_cmp(&a.mem_mb))
+            });
+        }
+
+        let mut containers = vec![
+            ContainerStatInfo {
+                name: "9router".to_string(),
+                cpu_percent: 2.1,
+                mem_mb: 164.8,
+                mem_limit_bytes: 0,
+                cgroup_mem_safe: true,
+                net_io: "48.2MB / 19.4MB".to_string(),
+                pids: 16,
+            },
+            ContainerStatInfo {
+                name: "uptime-kuma".to_string(),
+                cpu_percent: 0.7,
+                mem_mb: 98.4,
+                mem_limit_bytes: 0,
+                cgroup_mem_safe: true,
+                net_io: "14.1MB / 6.3MB".to_string(),
+                pids: 14,
+            },
+            ContainerStatInfo {
+                name: "caddy".to_string(),
+                cpu_percent: 0.5,
+                mem_mb: 44.3,
+                mem_limit_bytes: 0,
+                cgroup_mem_safe: true,
+                net_io: "126MB / 84.2MB".to_string(),
+                pids: 11,
+            },
+            ContainerStatInfo {
+                name: "cloudflared".to_string(),
+                cpu_percent: 0.6,
+                mem_mb: 38.6,
+                mem_limit_bytes: 0,
+                cgroup_mem_safe: true,
+                net_io: "132MB / 91.5MB".to_string(),
+                pids: 12,
+            },
+            ContainerStatInfo {
+                name: "n8n".to_string(),
+                cpu_percent: 2.6,
+                mem_mb: 248.2,
+                mem_limit_bytes: 0,
+                cgroup_mem_safe: true,
+                net_io: "22.5MB / 11.8MB".to_string(),
+                pids: 24,
+            },
+            ContainerStatInfo {
+                name: "adguardhome".to_string(),
+                cpu_percent: 0.8,
+                mem_mb: 68.4,
+                mem_limit_bytes: 0,
+                cgroup_mem_safe: true,
+                net_io: "64.8MB / 58.1MB".to_string(),
+                pids: 19,
+            },
+            ContainerStatInfo {
+                name: "vaultwarden".to_string(),
+                cpu_percent: 0.4,
+                mem_mb: 52.1,
+                mem_limit_bytes: 0,
+                cgroup_mem_safe: true,
+                net_io: "5.2MB / 4.9MB".to_string(),
+                pids: 13,
+            },
+            ContainerStatInfo {
+                name: "stirling-pdf".to_string(),
+                cpu_percent: 1.8,
+                mem_mb: 284.6,
+                mem_limit_bytes: 0,
+                cgroup_mem_safe: true,
+                net_io: "18.9MB / 15.2MB".to_string(),
+                pids: 32,
+            },
+        ];
+
+        if sort_key == "mem" {
+            containers.sort_by(|a, b| b.mem_mb.total_cmp(&a.mem_mb));
+        } else {
+            containers.sort_by(|a, b| b.cpu_percent.total_cmp(&a.cpu_percent));
+        }
+
+        ProcessesResponse {
+            timestamp: now_iso(),
+            sort: sort_key.to_string(),
+            processes,
+            containers,
+        }
+    }
+
+    fn list_cron(&self) -> Result<CronListResponse, DriverError> {
+        let st = self.state.lock().unwrap();
+        Ok(CronListResponse {
+            jobs: st.cron_jobs.clone(),
+        })
+    }
+
+    fn add_cron(
+        &self,
+        schedule: &str,
+        command: &str,
+        enabled: bool,
+    ) -> Result<CronMutateResponse, DriverError> {
+        let sched = validate_cron_schedule(schedule).map_err(DriverError::Validation)?;
+        let cmd = validate_cron_command(command).map_err(DriverError::Validation)?;
+        let mut st = self.state.lock().unwrap();
+        let occ = st
+            .cron_jobs
+            .iter()
+            .filter(|j| j.schedule == sched && j.command == cmd)
+            .count();
+        let id = crontab_job_id(&sched, &cmd, occ);
+        let job = build_cron_job(id, sched, cmd, enabled);
+        st.cron_jobs.push(job.clone());
+        Ok(CronMutateResponse {
+            ok: true,
+            job,
+            message: "[DEMO] Jadwal cron baru berhasil ditambahkan.".to_string(),
+        })
+    }
+
+    fn update_cron(
+        &self,
+        id: &str,
+        schedule: &str,
+        command: &str,
+        enabled: bool,
+    ) -> Result<CronMutateResponse, DriverError> {
+        let sched = validate_cron_schedule(schedule).map_err(DriverError::Validation)?;
+        let cmd = validate_cron_command(command).map_err(DriverError::Validation)?;
+        let mut st = self.state.lock().unwrap();
+        let Some(pos) = st.cron_jobs.iter().position(|j| j.id == id) else {
+            return Err(DriverError::NotFound(format!(
+                "Jadwal cron '{id}' tidak ditemukan."
+            )));
+        };
+        let occ = st
+            .cron_jobs
+            .iter()
+            .enumerate()
+            .filter(|(i, j)| *i != pos && j.schedule == sched && j.command == cmd)
+            .count();
+        let new_id = crontab_job_id(&sched, &cmd, occ);
+        let job = build_cron_job(new_id, sched, cmd, enabled);
+        st.cron_jobs[pos] = job.clone();
+        Ok(CronMutateResponse {
+            ok: true,
+            job,
+            message: "[DEMO] Jadwal cron berhasil diperbarui.".to_string(),
+        })
+    }
+
+    fn toggle_cron(&self, id: &str) -> Result<CronMutateResponse, DriverError> {
+        let mut st = self.state.lock().unwrap();
+        let Some(job) = st.cron_jobs.iter_mut().find(|j| j.id == id) else {
+            return Err(DriverError::NotFound(format!(
+                "Jadwal cron '{id}' tidak ditemukan."
+            )));
+        };
+        job.enabled = !job.enabled;
+        let updated = job.clone();
+        let status_lbl = if updated.enabled {
+            "diaktifkan"
+        } else {
+            "dinonaktifkan"
+        };
+        Ok(CronMutateResponse {
+            ok: true,
+            job: updated,
+            message: format!("[DEMO] Jadwal cron berhasil {status_lbl}."),
+        })
+    }
+
+    fn delete_cron(&self, id: &str) -> Result<CronDeleteResponse, DriverError> {
+        let mut st = self.state.lock().unwrap();
+        let Some(pos) = st.cron_jobs.iter().position(|j| j.id == id) else {
+            return Err(DriverError::NotFound(format!(
+                "Jadwal cron '{id}' tidak ditemukan."
+            )));
+        };
+        st.cron_jobs.remove(pos);
+        Ok(CronDeleteResponse {
+            ok: true,
+            message: format!("[DEMO] Jadwal cron '{id}' berhasil dihapus."),
+        })
+    }
+
+    fn run_cron(&self, id: &str) -> Result<CronRunResponse, DriverError> {
+        let mut st = self.state.lock().unwrap();
+        let Some(job) = st.cron_jobs.iter().find(|j| j.id == id).cloned() else {
+            return Err(DriverError::NotFound(format!(
+                "Jadwal cron '{id}' tidak ditemukan."
+            )));
+        };
+        st.logs.entry("poco-panel".to_string()).or_default().push(format!(
+            "{} [INFO] Menjalankan cron '{}' ({}) secara manual (mode demo)",
+            now_iso(),
+            job.id,
+            job.script_name
+        ));
+        Ok(CronRunResponse {
+            ok: true,
+            exit_code: 0,
+            output: format!(
+                "[DEMO] Menjalankan '{}'...\nPerintah: {}\nStatus: Selesai sukses (exit 0).",
+                job.script_name, job.command
+            ),
+        })
+    }
+
+    fn update_docker_service(&self, name: &str) -> Result<DockerUpdateResponse, DriverError> {
+        if !is_allowed_compose_service(name) {
+            return Err(DriverError::Validation(format!(
+                "Layanan Docker '{name}' tidak termasuk dalam daftar compose allowlist."
+            )));
+        }
+        let mut st = self.state.lock().unwrap();
+        if let Some(c) = st.docker_state.iter_mut().find(|c| c.name == name) {
+            c.state = "running".to_string();
+            c.status = "Up 1 second (updated)".to_string();
+        }
+        st.logs.entry("poco-panel".to_string()).or_default().push(format!(
+            "{} [INFO] docker compose pull && up -d '{name}' selesai (mode demo, tanpa memory cgroup limit)",
+            now_iso()
+        ));
+        Ok(DockerUpdateResponse {
+            ok: true,
+            name: name.to_string(),
+            output: format!(
+                "[DEMO] Pulling {name} ...\n[+] Pulling 1/1 {name} Pulled\n[+] Running 1/1 Container {name} Started (Kernel 4.19 memcg-safe: unlimited)."
+            ),
+        })
+    }
+
+    fn prune_docker(&self) -> Result<DockerPruneResponse, DriverError> {
+        let mut st = self.state.lock().unwrap();
+        st.logs.entry("docker-maintenance".to_string()).or_default().push(format!(
+            "[{}] docker image prune -f && docker builder prune -f --keep-storage=500MB -> reclaimed 248.6MB (mode demo)",
+            now_iso()
+        ));
+        Ok(DockerPruneResponse {
+            ok: true,
+            reclaimed: "248.6MB".to_string(),
+            output: "[DEMO] docker image prune -f & docker builder prune -f --keep-storage=500MB selesai.\nTotal reclaimed space: 248.6MB".to_string(),
+        })
+    }
+
+    fn get_network_ports(&self) -> NetworkPortsResponse {
+        let raw = vec![
+            ("tcp", "0.0.0.0", 53, "AdGuardHome"),
+            ("udp", "0.0.0.0", 53, "AdGuardHome"),
+            ("tcp", "100.88.42.14", 2222, "sshd"),
+            ("tcp", "127.0.0.1", 3000, "AdGuardHome"),
+            ("tcp", "127.0.0.1", 3001, "node"),
+            ("tcp", "127.0.0.1", 3080, "AdGuardHome"),
+            ("tcp", "127.0.0.1", 5678, "node"),
+            ("tcp", "127.0.0.1", 7777, "poco-panel"),
+            ("tcp", "127.0.0.1", 8080, "caddy"),
+            ("tcp", "127.0.0.1", 8082, "java"),
+            ("tcp", "127.0.0.1", 8222, "vaultwarden"),
+            ("tcp", "127.0.0.1", 8787, "python3"),
+            ("tcp", "127.0.0.1", 20128, "node"),
+        ];
+
+        let mut ports: Vec<NetworkPortInfo> = raw
+            .into_iter()
+            .map(|(proto, addr, port, proc_name)| NetworkPortInfo {
+                proto: proto.to_string(),
+                address: addr.to_string(),
+                port,
+                process: proc_name.to_string(),
+                known_service: map_known_port(port).to_string(),
+                exposure: classify_port_exposure(addr).to_string(),
+            })
+            .collect();
+        ports.sort_by(|a, b| a.port.cmp(&b.port).then_with(|| a.proto.cmp(&b.proto)));
+
+        NetworkPortsResponse {
+            timestamp: now_iso(),
+            ports,
+        }
     }
 }
 
@@ -1607,23 +2825,22 @@ impl SystemDriver for LiveSystemDriver {
                     Err(e) => vec![format!("Gagal membaca log Docker '{source}': {e}")],
                 }
             }
-            "backup" | "docker-maintenance" => {
-                let filename = if source == "backup" {
-                    "backup.log"
-                } else {
-                    "docker-maintenance.log"
-                };
-                let log_path = home_dir().join("logs").join(filename);
-                match fs::read_to_string(&log_path) {
-                    Ok(raw) => {
-                        let all: Vec<String> = raw.lines().map(|l| l.to_string()).collect();
-                        let start = all.len().saturating_sub(lines);
-                        all[start..].to_vec()
+            _ => {
+                if let Some(log_path) = log_file_path_for_source(source) {
+                    match fs::read_to_string(&log_path) {
+                        Ok(raw) => {
+                            let all: Vec<String> = raw.lines().map(|l| l.to_string()).collect();
+                            let start = all.len().saturating_sub(lines);
+                            all[start..].to_vec()
+                        }
+                        Err(_) => {
+                            vec![format!("File log belum tersedia: {}", log_path.display())]
+                        }
                     }
-                    Err(_) => vec![format!("File log belum tersedia: {}", log_path.display())],
+                } else {
+                    Vec::new()
                 }
             }
-            _ => Vec::new(),
         };
 
         Ok(LogsResponse {
@@ -2306,9 +3523,639 @@ impl SystemDriver for LiveSystemDriver {
             restarting: true,
         })
     }
+
+    fn download_backup(&self, filename: &str) -> Result<BackupDownload, DriverError> {
+        let (valid_name, canon_path) = Self::resolve_live_backup_path(filename)?;
+        let meta = fs::metadata(&canon_path)
+            .map_err(|e| DriverError::Execution(format!("Gagal membaca metadata backup: {e}")))?;
+        let file = fs::File::open(&canon_path)
+            .map_err(|e| DriverError::Execution(format!("Gagal membuka arsip backup: {e}")))?;
+        let content_type = if valid_name.to_ascii_lowercase().ends_with(".zip") {
+            "application/zip"
+        } else {
+            "application/gzip"
+        };
+        Ok(BackupDownload::File {
+            file,
+            size_bytes: meta.len(),
+            content_type,
+            filename: valid_name,
+        })
+    }
+
+    fn inspect_backup(&self, filename: &str) -> Result<BackupInspectResponse, DriverError> {
+        let (valid_name, canon_path) = Self::resolve_live_backup_path(filename)?;
+        let summary =
+            archive::inspect_archive_file(&canon_path, MAX_INSPECT_ENTRIES).map_err(map_archive_err)?;
+        Ok(BackupInspectResponse {
+            filename: valid_name,
+            size_bytes: summary.size_bytes,
+            total_entries: summary.total_entries,
+            truncated: summary.truncated,
+            entries: summary.entries,
+        })
+    }
+
+    fn deploy_static_site(
+        &self,
+        name: &str,
+        hostname: &str,
+        spa: bool,
+        upload_filename: &str,
+        file_bytes: &[u8],
+    ) -> Result<StaticSiteDeployResponse, DriverError> {
+        let slug = validate_site_slug(name).map_err(DriverError::Validation)?;
+        let clean_host = validate_site_hostname(hostname).map_err(DriverError::Validation)?;
+        let lower_up = upload_filename.trim().to_ascii_lowercase();
+        let is_zip = lower_up.ends_with(".zip");
+        let is_html = lower_up.ends_with(".html") || lower_up.ends_with(".htm");
+        if !is_zip && !is_html {
+            return Err(DriverError::Validation(
+                "Berkas unggahan situs harus berupa arsip .zip atau berkas .html.".to_string(),
+            ));
+        }
+        if file_bytes.is_empty() {
+            return Err(DriverError::Validation(
+                "Berkas unggahan situs tidak boleh kosong.".to_string(),
+            ));
+        }
+
+        let compose_dir = Self::find_compose_dir();
+        let sites_dir = compose_dir.join("sites");
+        fs::create_dir_all(&sites_dir)
+            .map_err(|e| DriverError::Execution(format!("Gagal membuat folder sites: {e}")))?;
+        let canonical_sites = fs::canonicalize(&sites_dir)
+            .map_err(|e| DriverError::Execution(format!("Gagal memverifikasi folder sites: {e}")))?;
+
+        let staging = tempfile::Builder::new()
+            .prefix(&format!(".staging-{slug}-"))
+            .tempdir_in(&canonical_sites)
+            .map_err(|e| DriverError::Execution(format!("Gagal membuat folder staging: {e}")))?;
+
+        let extracted_files = if is_zip {
+            archive::extract_zip_bytes(file_bytes, staging.path(), true)
+                .map_err(map_archive_err)?
+                .extracted_files
+        } else {
+            fs::write(staging.path().join("index.html"), file_bytes)
+                .map_err(|e| DriverError::Execution(format!("Gagal menyimpan index.html: {e}")))?;
+            1
+        };
+
+        let target_dir = canonical_sites.join(&slug);
+        if target_dir.exists() {
+            fs::remove_dir_all(&target_dir).map_err(|e| {
+                DriverError::Execution(format!("Gagal mengganti direktori situs lama: {e}"))
+            })?;
+        }
+        let staged_path = staging.keep();
+        if let Err(e) = fs::rename(&staged_path, &target_dir) {
+            let _ = fs::remove_dir_all(&staged_path);
+            return Err(DriverError::Execution(format!(
+                "Gagal memindahkan direktori situs baru: {e}"
+            )));
+        }
+
+        let mut caddy_reloaded = false;
+        if !clean_host.is_empty() {
+            let caddyfile_path = compose_dir.join("caddy").join("Caddyfile");
+            let existing = fs::read_to_string(&caddyfile_path).unwrap_or_default();
+            let updated_cf = upsert_caddyfile_site_block(&existing, &clean_host, &slug, spa);
+            validate_caddyfile_content(&updated_cf).map_err(DriverError::Validation)?;
+            let save_res = self.save_caddyfile(&updated_cf)?;
+            caddy_reloaded = save_res.ok;
+        }
+
+        let cloudflare_hint = if clean_host.is_empty() {
+            format!(
+                "Situs tersimpan di /srv/sites/{slug}. Tambahkan domain di Caddyfile dan arahkan Cloudflare Tunnel ke http://caddy:80."
+            )
+        } else {
+            format!(
+                "Tambahkan Public Hostname '{clean_host}' -> Service 'http://caddy:80' di Cloudflare Zero Trust Tunnel."
+            )
+        };
+
+        Ok(StaticSiteDeployResponse {
+            ok: true,
+            site_name: slug.clone(),
+            hostname: clean_host.clone(),
+            spa,
+            extracted_files,
+            caddy_reloaded,
+            cloudflare_hint,
+            message: if clean_host.is_empty() {
+                format!("Situs '{slug}' berhasil di-deploy ({extracted_files} berkas).")
+            } else {
+                format!(
+                    "Situs '{slug}' ({clean_host}) berhasil di-deploy ({extracted_files} berkas) dan Caddyfile diperbarui."
+                )
+            },
+        })
+    }
+
+    fn get_processes(&self, sort: &str) -> ProcessesResponse {
+        let sort_key = if sort.eq_ignore_ascii_case("mem") {
+            "mem"
+        } else {
+            "cpu"
+        };
+
+        let mut processes: Vec<ProcessInfo> = {
+            let mut sys = self.sys.lock().unwrap();
+            sys.refresh_memory();
+            sys.refresh_processes(ProcessesToUpdate::All, true);
+            let total_mem = sys.total_memory().max(1) as f64;
+
+            sys.processes()
+                .iter()
+                .map(|(pid, proc_)| {
+                    let name = proc_.name().to_string_lossy().to_string();
+                    let mem_bytes = proc_.memory() as f64;
+                    let mem_mb = ((mem_bytes / (1024.0 * 1024.0)) * 10.0).round() / 10.0;
+                    let mem_percent = ((mem_bytes / total_mem) * 1000.0).round() / 10.0;
+                    let cpu_percent = (proc_.cpu_usage() as f64 * 10.0).round() / 10.0;
+                    let raw_cmd = if proc_.cmd().is_empty() {
+                        name.clone()
+                    } else {
+                        proc_
+                            .cmd()
+                            .iter()
+                            .map(|s| s.to_string_lossy())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    };
+                    let cmd = redact_sensitive_cmd(&raw_cmd);
+
+                    ProcessInfo {
+                        pid: pid.as_u32(),
+                        name,
+                        cpu_percent,
+                        mem_mb,
+                        mem_percent,
+                        status: format!("{:?}", proc_.status()),
+                        cmd,
+                    }
+                })
+                .collect()
+        };
+
+        if sort_key == "mem" {
+            processes.sort_by(|a, b| {
+                b.mem_mb
+                    .total_cmp(&a.mem_mb)
+                    .then_with(|| b.cpu_percent.total_cmp(&a.cpu_percent))
+                    .then_with(|| a.pid.cmp(&b.pid))
+            });
+        } else {
+            processes.sort_by(|a, b| {
+                b.cpu_percent
+                    .total_cmp(&a.cpu_percent)
+                    .then_with(|| b.mem_mb.total_cmp(&a.mem_mb))
+                    .then_with(|| a.pid.cmp(&b.pid))
+            });
+        }
+        processes.truncate(12);
+
+        let mut containers = Self::read_docker_container_stats();
+        if sort_key == "mem" {
+            containers.sort_by(|a, b| b.mem_mb.total_cmp(&a.mem_mb));
+        } else {
+            containers.sort_by(|a, b| b.cpu_percent.total_cmp(&a.cpu_percent));
+        }
+
+        ProcessesResponse {
+            timestamp: now_iso(),
+            sort: sort_key.to_string(),
+            processes,
+            containers,
+        }
+    }
+
+    fn list_cron(&self) -> Result<CronListResponse, DriverError> {
+        let doc = Self::read_crontab_doc()?;
+        Ok(CronListResponse { jobs: doc.jobs() })
+    }
+
+    fn add_cron(
+        &self,
+        schedule: &str,
+        command: &str,
+        enabled: bool,
+    ) -> Result<CronMutateResponse, DriverError> {
+        let sched = validate_cron_schedule(schedule).map_err(DriverError::Validation)?;
+        let cmd = validate_cron_command(command).map_err(DriverError::Validation)?;
+        let mut doc = Self::read_crontab_doc()?;
+        doc.lines.push(CrontabEntryLine::Job {
+            id: String::new(),
+            schedule: sched,
+            command: cmd,
+            enabled,
+        });
+        doc.recalculate_ids();
+        Self::write_crontab_doc(&doc)?;
+        let job = doc.jobs().pop().ok_or_else(|| {
+            DriverError::Execution("Gagal membaca jadwal cron yang baru ditambahkan.".to_string())
+        })?;
+        Ok(CronMutateResponse {
+            ok: true,
+            job,
+            message: "Jadwal cron baru berhasil ditambahkan.".to_string(),
+        })
+    }
+
+    fn update_cron(
+        &self,
+        id: &str,
+        schedule: &str,
+        command: &str,
+        enabled: bool,
+    ) -> Result<CronMutateResponse, DriverError> {
+        let sched = validate_cron_schedule(schedule).map_err(DriverError::Validation)?;
+        let cmd = validate_cron_command(command).map_err(DriverError::Validation)?;
+        let mut doc = Self::read_crontab_doc()?;
+        let mut target_idx = None;
+        for (i, line) in doc.lines.iter_mut().enumerate() {
+            if let CrontabEntryLine::Job {
+                id: curr_id,
+                schedule: curr_sched,
+                command: curr_cmd,
+                enabled: curr_en,
+            } = line
+            {
+                if curr_id == id {
+                    *curr_sched = sched.clone();
+                    *curr_cmd = cmd.clone();
+                    *curr_en = enabled;
+                    target_idx = Some(i);
+                    break;
+                }
+            }
+        }
+        let Some(idx) = target_idx else {
+            return Err(DriverError::NotFound(format!(
+                "Jadwal cron '{id}' tidak ditemukan."
+            )));
+        };
+        doc.recalculate_ids();
+        Self::write_crontab_doc(&doc)?;
+        let job = match &doc.lines[idx] {
+            CrontabEntryLine::Job {
+                id,
+                schedule,
+                command,
+                enabled,
+            } => build_cron_job(id.clone(), schedule.clone(), command.clone(), *enabled),
+            _ => unreachable!(),
+        };
+        Ok(CronMutateResponse {
+            ok: true,
+            job,
+            message: "Jadwal cron berhasil diperbarui.".to_string(),
+        })
+    }
+
+    fn toggle_cron(&self, id: &str) -> Result<CronMutateResponse, DriverError> {
+        let mut doc = Self::read_crontab_doc()?;
+        let mut updated: Option<CronJob> = None;
+        for line in &mut doc.lines {
+            if let CrontabEntryLine::Job {
+                id: curr_id,
+                schedule,
+                command,
+                enabled,
+            } = line
+            {
+                if curr_id == id {
+                    *enabled = !*enabled;
+                    updated = Some(build_cron_job(
+                        curr_id.clone(),
+                        schedule.clone(),
+                        command.clone(),
+                        *enabled,
+                    ));
+                    break;
+                }
+            }
+        }
+        let Some(job) = updated else {
+            return Err(DriverError::NotFound(format!(
+                "Jadwal cron '{id}' tidak ditemukan."
+            )));
+        };
+        Self::write_crontab_doc(&doc)?;
+        let lbl = if job.enabled {
+            "diaktifkan"
+        } else {
+            "dinonaktifkan"
+        };
+        Ok(CronMutateResponse {
+            ok: true,
+            job,
+            message: format!("Jadwal cron berhasil {lbl}."),
+        })
+    }
+
+    fn delete_cron(&self, id: &str) -> Result<CronDeleteResponse, DriverError> {
+        let mut doc = Self::read_crontab_doc()?;
+        let before = doc.lines.len();
+        doc.lines.retain(|l| match l {
+            CrontabEntryLine::Job { id: curr_id, .. } => curr_id != id,
+            CrontabEntryLine::Raw(_) => true,
+        });
+        if doc.lines.len() == before {
+            return Err(DriverError::NotFound(format!(
+                "Jadwal cron '{id}' tidak ditemukan."
+            )));
+        }
+        Self::write_crontab_doc(&doc)?;
+        Ok(CronDeleteResponse {
+            ok: true,
+            message: format!("Jadwal cron '{id}' berhasil dihapus."),
+        })
+    }
+
+    fn run_cron(&self, id: &str) -> Result<CronRunResponse, DriverError> {
+        let doc = Self::read_crontab_doc()?;
+        let Some(job) = doc.jobs().into_iter().find(|j| j.id == id) else {
+            return Err(DriverError::NotFound(format!(
+                "Jadwal cron '{id}' tidak ditemukan."
+            )));
+        };
+        // Security: execute ONLY the command already registered in crontab (never from request body)
+        match Self::run_cmd("bash", &["-c", &job.command], 30) {
+            Ok((code, out, err)) => {
+                let combined = format!("{out}{err}").trim().to_string();
+                Ok(CronRunResponse {
+                    ok: code == 0,
+                    exit_code: code,
+                    output: if combined.is_empty() {
+                        format!("Perintah selesai dengan exit code {code}.")
+                    } else {
+                        combined
+                    },
+                })
+            }
+            Err(e) => Ok(CronRunResponse {
+                ok: false,
+                exit_code: -1,
+                output: e.to_string(),
+            }),
+        }
+    }
+
+    fn update_docker_service(&self, name: &str) -> Result<DockerUpdateResponse, DriverError> {
+        if !is_allowed_compose_service(name) {
+            return Err(DriverError::Validation(format!(
+                "Layanan Docker '{name}' tidak termasuk dalam daftar compose allowlist."
+            )));
+        }
+        let compose_dir = Self::find_compose_dir_for_service(name);
+        let compose_file = compose_dir.join("docker-compose.yml");
+        let cf = compose_file.to_string_lossy().to_string();
+
+        // Kernel 4.19 safety rule: NEVER pass --memory or cgroup memory limits when recreating containers!
+        let pull_args = [
+            "compose",
+            "-f",
+            &cf,
+            "--profile",
+            "hosting",
+            "--profile",
+            "automation",
+            "--profile",
+            "homelab",
+            "pull",
+            name,
+        ];
+        let (pull_code, pull_out, pull_err) = Self::run_cmd("docker", &pull_args, 300)?;
+        let pull_combined = format!("{pull_out}{pull_err}").trim().to_string();
+        if pull_code != 0 {
+            return Ok(DockerUpdateResponse {
+                ok: false,
+                name: name.to_string(),
+                output: pull_combined,
+            });
+        }
+
+        let up_args = [
+            "compose",
+            "-f",
+            &cf,
+            "--profile",
+            "hosting",
+            "--profile",
+            "automation",
+            "--profile",
+            "homelab",
+            "up",
+            "-d",
+            name,
+        ];
+        let (up_code, up_out, up_err) = Self::run_cmd("docker", &up_args, 300)?;
+        let up_combined = format!("{up_out}{up_err}").trim().to_string();
+        let output = if pull_combined.is_empty() {
+            up_combined
+        } else if up_combined.is_empty() {
+            pull_combined
+        } else {
+            format!("{pull_combined}\n{up_combined}")
+        };
+
+        Ok(DockerUpdateResponse {
+            ok: up_code == 0,
+            name: name.to_string(),
+            output,
+        })
+    }
+
+    fn prune_docker(&self) -> Result<DockerPruneResponse, DriverError> {
+        let (c1, o1, e1) = Self::run_cmd("docker", &["image", "prune", "-f"], 90)?;
+        let (c2, o2, e2) = Self::run_cmd(
+            "docker",
+            &["builder", "prune", "-f", "--keep-storage=500MB"],
+            90,
+        )?;
+        let combined = format!("{o1}{e1}\n{o2}{e2}").trim().to_string();
+        let reclaimed = parse_docker_reclaimed(&combined);
+        Ok(DockerPruneResponse {
+            ok: c1 == 0 && c2 == 0,
+            reclaimed,
+            output: combined,
+        })
+    }
+
+    fn get_network_ports(&self) -> NetworkPortsResponse {
+        let output = match Self::run_cmd("ss", &["-tulnp"], 5) {
+            Ok((0, out, _)) if !out.trim().is_empty() => out,
+            _ => Self::run_cmd("ss", &["-tuln"], 5)
+                .map(|(_, out, _)| out)
+                .unwrap_or_default(),
+        };
+        NetworkPortsResponse {
+            timestamp: now_iso(),
+            ports: parse_ss_output(&output),
+        }
+    }
 }
 
 impl LiveSystemDriver {
+    fn resolve_live_backup_path(filename: &str) -> Result<(String, PathBuf), DriverError> {
+        let valid_name = validate_backup_filename(filename).map_err(DriverError::Validation)?;
+        let backups_dir = home_dir().join("backups");
+        let canonical_dir = fs::canonicalize(&backups_dir).map_err(|_| {
+            DriverError::NotFound(format!("Arsip backup '{valid_name}' tidak ditemukan."))
+        })?;
+        let candidate = canonical_dir.join(&valid_name);
+        let sym_meta = fs::symlink_metadata(&candidate).map_err(|_| {
+            DriverError::NotFound(format!("Arsip backup '{valid_name}' tidak ditemukan."))
+        })?;
+        if sym_meta.file_type().is_symlink() {
+            return Err(DriverError::Forbidden(
+                "Symlink di dalam direktori backup ditolak demi keamanan.".to_string(),
+            ));
+        }
+        let canon = fs::canonicalize(&candidate).map_err(|_| {
+            DriverError::NotFound(format!("Arsip backup '{valid_name}' tidak ditemukan."))
+        })?;
+        if !canon.starts_with(&canonical_dir) || !canon.is_file() {
+            return Err(DriverError::Forbidden(
+                "Akses arsip backup di luar direktori backup ditolak.".to_string(),
+            ));
+        }
+        Ok((valid_name, canon))
+    }
+
+    fn find_compose_dir_for_service(service_name: &str) -> PathBuf {
+        let candidates = [
+            home_dir().join("stacks/homeserver"),
+            home_dir().join("poco-f4-homeserver/ubuntu"),
+        ];
+        let needle = format!("{service_name}:");
+        for c in &candidates {
+            let cf = c.join("docker-compose.yml");
+            if let Ok(raw) = fs::read_to_string(&cf) {
+                if raw.lines().any(|l| l.trim() == needle) {
+                    return c.clone();
+                }
+            }
+        }
+        Self::find_compose_dir()
+    }
+
+    fn read_docker_container_stats() -> Vec<ContainerStatInfo> {
+        let fmt = "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.NetIO}}\t{{.PIDs}}";
+        let Ok((0, out, _)) = Self::run_cmd("docker", &["stats", "--no-stream", "--format", fmt], 8)
+        else {
+            return Vec::new();
+        };
+
+        let mut rows: Vec<(String, f64, f64, String, u32)> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        for line in out.lines() {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() < 5 {
+                continue;
+            }
+            let name = parts[0].trim().trim_start_matches('/').to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let cpu_percent = parts[1]
+                .trim()
+                .trim_end_matches('%')
+                .parse::<f64>()
+                .unwrap_or(0.0);
+            let mem_mb = parse_docker_mem_mb(parts[2]);
+            let net_io = parts[3].trim().to_string();
+            let pids = parts[4].trim().parse::<u32>().unwrap_or(0);
+            names.push(name.clone());
+            rows.push((
+                name,
+                (cpu_percent * 10.0).round() / 10.0,
+                mem_mb,
+                net_io,
+                pids,
+            ));
+        }
+
+        // Fetch exact HostConfig.Memory via `docker inspect` to verify Kernel 4.19 memcg safety
+        let mut mem_limits: HashMap<String, u64> = HashMap::new();
+        if !names.is_empty() {
+            let mut inspect_args: Vec<&str> =
+                vec!["inspect", "--format", "{{.Name}}\t{{.HostConfig.Memory}}"];
+            for n in &names {
+                inspect_args.push(n.as_str());
+            }
+            if let Ok((0, inspect_out, _)) = Self::run_cmd("docker", &inspect_args, 6) {
+                for line in inspect_out.lines() {
+                    if let Some((raw_n, raw_m)) = line.split_once('\t') {
+                        let clean_name = raw_n.trim().trim_start_matches('/').to_string();
+                        if let Ok(limit) = raw_m.trim().parse::<u64>() {
+                            mem_limits.insert(clean_name, limit);
+                        }
+                    }
+                }
+            }
+        }
+
+        rows.into_iter()
+            .map(|(name, cpu_percent, mem_mb, net_io, pids)| {
+                let mem_limit_bytes = mem_limits.get(&name).copied().unwrap_or(0);
+                ContainerStatInfo {
+                    name,
+                    cpu_percent,
+                    mem_mb,
+                    mem_limit_bytes,
+                    cgroup_mem_safe: mem_limit_bytes == 0,
+                    net_io,
+                    pids,
+                }
+            })
+            .collect()
+    }
+
+    fn read_crontab_doc() -> Result<CrontabDoc, DriverError> {
+        let (code, out, err) = Self::run_cmd("crontab", &["-l"], 5)?;
+        if code != 0 {
+            let lower = err.to_ascii_lowercase();
+            if lower.contains("no crontab for") {
+                return Ok(CrontabDoc { lines: Vec::new() });
+            }
+            return Err(DriverError::Execution(format!(
+                "Gagal membaca crontab: {}",
+                err.trim()
+            )));
+        }
+        Ok(CrontabDoc::parse(&out))
+    }
+
+    fn write_crontab_doc(doc: &CrontabDoc) -> Result<(), DriverError> {
+        let body = doc.to_crontab_string();
+        let mut child = Command::new("crontab")
+            .arg("-")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| DriverError::Execution(format!("Gagal menjalankan crontab: {e}")))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(body.as_bytes()).map_err(|e| {
+                DriverError::Execution(format!("Gagal menulis crontab ke stdin: {e}"))
+            })?;
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| DriverError::Execution(format!("Gagal menyimpan crontab: {e}")))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(DriverError::Execution(format!(
+                "crontab menolak perubahan: {err}"
+            )));
+        }
+        Ok(())
+    }
+
     fn fetch_latest_github_release(repo: &str) -> Option<serde_json::Value> {
         let url = format!("https://api.github.com/repos/{repo}/releases/latest");
         let mut args: Vec<String> = vec![
@@ -2342,5 +4189,86 @@ pub fn build_driver() -> Arc<dyn SystemDriver> {
         Arc::new(DemoSystemDriver::new())
     } else {
         Arc::new(LiveSystemDriver::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_redact_sensitive_cmd_flags() {
+        let raw = "cloudflared tunnel run --token eySecret123 PASSWORD=hunter2 MY_API_KEY=sk-999 -H Bearer jwtTokenXYZ --password=abc";
+        let clean = redact_sensitive_cmd(raw);
+        assert!(!clean.contains("eySecret123"), "token leaked: {clean}");
+        assert!(!clean.contains("hunter2"), "password leaked: {clean}");
+        assert!(!clean.contains("sk-999"), "api key leaked: {clean}");
+        assert!(!clean.contains("jwtTokenXYZ"), "bearer leaked: {clean}");
+        assert!(!clean.contains("=abc"), "--password= leaked: {clean}");
+        assert!(clean.contains("--token [REDACTED]"));
+        assert!(clean.contains("PASSWORD=[REDACTED]"));
+        assert!(clean.contains("MY_API_KEY=[REDACTED]"));
+        assert!(clean.contains("Bearer [REDACTED]"));
+    }
+
+    #[test]
+    fn test_parse_ss_output_and_port_exposure() {
+        let sample = concat!(
+            "Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n",
+            "udp   UNCONN 0      0      0.0.0.0:53         0.0.0.0:*         users:((\"AdGuardHome\",pid=420,fd=12))\n",
+            "tcp   LISTEN 0      128    127.0.0.1:7777     0.0.0.0:*         users:((\"poco-panel\",pid=101,fd=7))\n",
+            "tcp   LISTEN 0      128    100.88.42.14:2222  0.0.0.0:*         users:((\"sshd\",pid=55,fd=3))\n",
+            "tcp   LISTEN 0      128    [::1]:20128        [::]:*            users:((\"node\",pid=88,fd=9))\n",
+        );
+        let parsed = parse_ss_output(sample);
+        assert_eq!(parsed.len(), 4);
+        assert_eq!(parsed[0].port, 53);
+        assert_eq!(parsed[0].known_service, "AdGuard Home DNS");
+        assert_eq!(parsed[0].exposure, "public");
+        assert_eq!(parsed[0].process, "AdGuardHome");
+
+        assert_eq!(parsed[1].port, 2222);
+        assert_eq!(parsed[1].exposure, "lan");
+        assert_eq!(parsed[1].known_service, "OpenSSH Server");
+
+        assert_eq!(parsed[2].port, 7777);
+        assert_eq!(parsed[2].exposure, "local");
+        assert_eq!(parsed[2].known_service, "POCO Panel");
+
+        assert_eq!(parsed[3].port, 20128);
+        assert_eq!(parsed[3].exposure, "local");
+        assert_eq!(parsed[3].known_service, "9Router AI Gateway");
+    }
+
+    #[test]
+    fn test_crontab_doc_preserves_comments_env_and_disabled_jobs() {
+        let raw = concat!(
+            "# Header comment\n",
+            "PATH=/usr/local/bin:/usr/bin:/bin\n",
+            "0 3 * * * /home/server/scripts/backup-homeserver.sh >> /home/server/logs/backup.log 2>&1\n",
+            "# [DISABLED] */10 * * * * /home/server/scripts/battery-watchdog.sh\n",
+        );
+        let doc = CrontabDoc::parse(raw);
+        let jobs = doc.jobs();
+        assert_eq!(jobs.len(), 2);
+        assert!(jobs[0].enabled);
+        assert_eq!(jobs[0].script_name, "backup-homeserver.sh");
+        assert!(!jobs[1].enabled);
+        assert_eq!(jobs[1].script_name, "battery-watchdog.sh");
+
+        let rendered = doc.to_crontab_string();
+        assert!(rendered.contains("# Header comment\n"));
+        assert!(rendered.contains("PATH=/usr/local/bin:/usr/bin:/bin\n"));
+        assert!(rendered.contains("# [DISABLED] */10 * * * * /home/server/scripts/battery-watchdog.sh\n"));
+    }
+
+    #[test]
+    fn test_docker_mem_and_reclaimed_parsers() {
+        assert_eq!(parse_docker_mem_mb("145.6MiB / 7.5GiB"), 145.6);
+        assert_eq!(parse_docker_mem_mb("1.5GiB / 7.5GiB"), 1536.0);
+        assert_eq!(parse_docker_mem_mb("512KiB / 7.5GiB"), 0.5);
+
+        let prune_out = "Deleted Images:\nTotal reclaimed space: 184.2MB\nTotal: 64.4MB\n";
+        assert_eq!(parse_docker_reclaimed(prune_out), "184.2MB + 64.4MB");
     }
 }
