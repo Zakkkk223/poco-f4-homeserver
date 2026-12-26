@@ -25,6 +25,13 @@
     minute: '2-digit',
     hour12: false,
   });
+  const CHART_TOOLTIP_FMT = new Intl.DateTimeFormat('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
   const FULL_TIME_FMT = new Intl.DateTimeFormat('id-ID', {
     hour: '2-digit',
     minute: '2-digit',
@@ -214,6 +221,13 @@
     const d = new Date(isoStr);
     if (Number.isNaN(d.getTime())) return '--:--';
     return SHORT_TIME_FMT.format(d);
+  }
+
+  function formatChartTooltipTime(isoStr) {
+    if (!isoStr) return '--';
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return '--';
+    return CHART_TOOLTIP_FMT.format(d);
   }
 
   function nowTimeLabel() {
@@ -1028,8 +1042,207 @@
   }
 
   /* ------------------------------------------------------------------------
-     24-Hour Historical SVG Charts (Zero External Library)
+     24-Hour Historical SVG Charts (Zero External Library, Hover + Touch Scrub)
      ------------------------------------------------------------------------ */
+  const activeChartContainers = new Set();
+  let chartDismissListenerBound = false;
+
+  function hideChartTooltip(container) {
+    if (!container) return;
+    container._chartPinned = false;
+    const refs = container._chartRefs;
+    if (refs) {
+      if (refs.hoverLayer) refs.hoverLayer.setAttribute('display', 'none');
+      if (refs.endDot) refs.endDot.removeAttribute('display');
+      if (refs.tooltip) refs.tooltip.classList.remove('is-visible');
+    }
+  }
+
+  function dismissOtherChartTooltips(exceptContainer) {
+    activeChartContainers.forEach((el) => {
+      if (el !== exceptContainer) hideChartTooltip(el);
+    });
+  }
+
+  function ensureChartGlobalDismiss() {
+    if (chartDismissListenerBound) return;
+    chartDismissListenerBound = true;
+    document.addEventListener(
+      'pointerdown',
+      (e) => {
+        const target = e.target;
+        if (target && typeof target.closest === 'function' && target.closest('.chart-canvas')) {
+          return;
+        }
+        activeChartContainers.forEach((el) => hideChartTooltip(el));
+      },
+      { passive: true }
+    );
+  }
+
+  function showChartPointAtClientX(container, clientX) {
+    const st = container._chartState;
+    const refs = container._chartRefs;
+    if (!st || !refs || !refs.svg || !st.validPoints.length) return;
+
+    const svgRect = refs.svg.getBoundingClientRect();
+    const contRect = container.getBoundingClientRect();
+    if (svgRect.width <= 0 || svgRect.height <= 0) return;
+
+    const svgX = ((clientX - svgRect.left) / svgRect.width) * st.width;
+    const clampedPlotX = Math.max(st.padLeft, Math.min(st.padLeft + st.plotW, svgX));
+
+    let idx = 0;
+    let cx;
+    let cy;
+    if (st.validPoints.length === 1) {
+      idx = 0;
+      cx = st.padLeft + st.plotW / 2;
+      cy = st.coords[0][1];
+    } else {
+      const ratio = (clampedPlotX - st.padLeft) / (st.plotW || 1);
+      idx = Math.round(ratio * (st.validPoints.length - 1));
+      idx = Math.max(0, Math.min(st.validPoints.length - 1, idx));
+      cx = st.coords[idx][0];
+      cy = st.coords[idx][1];
+    }
+
+    const pt = st.validPoints[idx];
+    const cxStr = cx.toFixed(1);
+    const cyStr = cy.toFixed(1);
+
+    if (refs.crosshair) {
+      refs.crosshair.setAttribute('x1', cxStr);
+      refs.crosshair.setAttribute('x2', cxStr);
+      refs.crosshair.setAttribute('y1', cyStr);
+      refs.crosshair.setAttribute('y2', st.yBottom.toFixed(1));
+    }
+    if (refs.halo) {
+      refs.halo.setAttribute('cx', cxStr);
+      refs.halo.setAttribute('cy', cyStr);
+    }
+    if (refs.activeDot) {
+      refs.activeDot.setAttribute('cx', cxStr);
+      refs.activeDot.setAttribute('cy', cyStr);
+    }
+    if (refs.hoverLayer) refs.hoverLayer.removeAttribute('display');
+    if (refs.endDot) refs.endDot.setAttribute('display', 'none');
+
+    if (refs.tooltip && refs.tooltipValText && refs.tooltipTime) {
+      refs.tooltipValText.textContent = `${pt.val.toFixed(1)}${st.unit}`;
+      refs.tooltipTime.textContent = formatChartTooltipTime(pt.ts);
+      refs.tooltip.classList.add('is-visible');
+
+      const px = svgRect.left - contRect.left + (cx / st.width) * svgRect.width;
+      const py = svgRect.top - contRect.top + (cy / st.height) * svgRect.height;
+
+      const tipW = refs.tooltip.offsetWidth || 92;
+      const tipH = refs.tooltip.offsetHeight || 42;
+      const halfW = tipW / 2;
+      const minCenter = halfW + 4;
+      const maxCenter = Math.max(minCenter, contRect.width - halfW - 4);
+      const clampedCenter = Math.max(minCenter, Math.min(maxCenter, px));
+      const arrowOffset = Math.max(-(halfW - 10), Math.min(halfW - 10, px - clampedCenter));
+      const aboveY = py - tipH - 11;
+      const flipBelow = aboveY < -8 && py + 11 + tipH <= contRect.height + 12;
+      const topY = flipBelow ? py + 11 : aboveY;
+
+      refs.tooltip.classList.toggle('is-below', flipBelow);
+      refs.tooltip.style.left = `${clampedCenter.toFixed(1)}px`;
+      refs.tooltip.style.top = `${topY.toFixed(1)}px`;
+      refs.tooltip.style.setProperty('--arrow-offset', `${arrowOffset.toFixed(1)}px`);
+    }
+  }
+
+  function bindChartInteractions(container) {
+    activeChartContainers.add(container);
+    ensureChartGlobalDismiss();
+    if (container._chartBound) return;
+    container._chartBound = true;
+
+    let touchMode = 'idle'; // 'idle' | 'undecided' | 'scrub' | 'scroll'
+    let touchStartX = 0;
+    let touchStartY = 0;
+
+    // Desktop hover (no click required)
+    container.addEventListener('pointerenter', (e) => {
+      if (e.pointerType === 'touch') return;
+      dismissOtherChartTooltips(container);
+      showChartPointAtClientX(container, e.clientX);
+    });
+
+    container.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch') return;
+      showChartPointAtClientX(container, e.clientX);
+    });
+
+    container.addEventListener('pointerleave', (e) => {
+      if (e.pointerType === 'touch') return;
+      hideChartTooltip(container);
+    });
+
+    // Mobile touch tap & horizontal scrub (preserves native vertical scroll)
+    container.addEventListener(
+      'touchstart',
+      (e) => {
+        if (!e.touches || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        touchMode = 'undecided';
+        touchStartX = t.clientX;
+        touchStartY = t.clientY;
+        dismissOtherChartTooltips(container);
+        showChartPointAtClientX(container, t.clientX);
+      },
+      { passive: true }
+    );
+
+    container.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!e.touches || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        const dx = t.clientX - touchStartX;
+        const dy = t.clientY - touchStartY;
+
+        if (touchMode === 'undecided' && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
+          if (Math.abs(dx) >= Math.abs(dy)) {
+            touchMode = 'scrub';
+          } else {
+            touchMode = 'scroll';
+            hideChartTooltip(container);
+            return;
+          }
+        }
+
+        if (touchMode === 'scrub') {
+          if (e.cancelable) e.preventDefault();
+          showChartPointAtClientX(container, t.clientX);
+        }
+      },
+      { passive: false }
+    );
+
+    container.addEventListener(
+      'touchend',
+      () => {
+        if (touchMode !== 'scroll') {
+          container._chartPinned = true;
+        }
+        touchMode = 'idle';
+      },
+      { passive: true }
+    );
+
+    container.addEventListener(
+      'touchcancel',
+      () => {
+        touchMode = 'idle';
+        hideChartTooltip(container);
+      },
+      { passive: true }
+    );
+  }
+
   function renderSingleChart({ containerId, latestId, minId, avgId, maxId, gradId, points, accessor, color, unit, clampPercent }) {
     const container = $(containerId);
     if (!container) return;
@@ -1039,6 +1252,9 @@
       .filter((pt) => !Number.isNaN(pt.val));
 
     if (validPoints.length === 0) {
+      container.classList.remove('is-interactive');
+      container._chartState = null;
+      container._chartRefs = null;
       container.innerHTML = '<div class="chart-empty">Belum ada data historis</div>';
       setText(latestId, `--${unit}`);
       setText(minId, '--');
@@ -1123,6 +1339,7 @@
     const gridMidStroke = readCssVar('--chart-grid-mid', 'rgba(232,236,230,0.07)');
     const axisFill = readCssVar('--chart-axis', '#8E988A');
     const dotStroke = readCssVar('--chart-dot-stroke', '#121412');
+    const crosshairStroke = readCssVar('--chart-crosshair', 'rgba(232,236,230,0.42)');
 
     const svgHtml = [
       `<svg class="chart-svg" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">`,
@@ -1143,11 +1360,64 @@
       `<text x="${padLeft + plotW}" y="${height - 4}" text-anchor="end" font-family="var(--font-mono)" font-size="10" fill="${axisFill}">${endLabel}</text>`,
       `<path d="${areaPath}" fill="url(#${gradId})"/>`,
       `<path d="${linePath}" fill="none" stroke="${color}" stroke-width="1.85" stroke-linecap="square" stroke-linejoin="miter"/>`,
-      `<circle cx="${lastX}" cy="${lastY}" r="3.2" fill="${color}" stroke="${dotStroke}" stroke-width="1.6"/>`,
+      `<circle class="chart-end-dot" cx="${lastX}" cy="${lastY}" r="3.2" fill="${color}" stroke="${dotStroke}" stroke-width="1.6"/>`,
+      `<g class="chart-hover-layer" display="none">`,
+      `<line class="chart-crosshair" x1="${lastX}" y1="${lastY}" x2="${lastX}" y2="${yBottom.toFixed(1)}" stroke="${crosshairStroke}" stroke-width="1.15" stroke-dasharray="3 3"/>`,
+      `<circle class="chart-active-halo" cx="${lastX}" cy="${lastY}" r="6.8" fill="${color}" fill-opacity="0.22"/>`,
+      `<circle class="chart-active-dot" cx="${lastX}" cy="${lastY}" r="3.8" fill="${color}" stroke="${dotStroke}" stroke-width="1.8"/>`,
+      `</g>`,
       `</svg>`,
     ].join('');
 
     container.innerHTML = svgHtml;
+    container.classList.add('is-interactive');
+
+    // Build floating tooltip pill using safe DOM nodes
+    const tooltip = document.createElement('div');
+    tooltip.className = 'chart-tooltip';
+    tooltip.setAttribute('aria-hidden', 'true');
+
+    const valRow = document.createElement('div');
+    valRow.className = 'chart-tooltip-val';
+    const swatch = document.createElement('span');
+    swatch.className = 'chart-tooltip-swatch';
+    swatch.style.backgroundColor = color;
+    const valText = document.createElement('span');
+    valRow.appendChild(swatch);
+    valRow.appendChild(valText);
+
+    const timeRow = document.createElement('div');
+    timeRow.className = 'chart-tooltip-time';
+
+    tooltip.appendChild(valRow);
+    tooltip.appendChild(timeRow);
+    container.appendChild(tooltip);
+
+    const svgEl = container.querySelector('.chart-svg');
+    container._chartPinned = false;
+    container._chartState = {
+      validPoints,
+      coords,
+      unit,
+      width,
+      height,
+      padLeft,
+      plotW,
+      yBottom,
+    };
+    container._chartRefs = {
+      svg: svgEl,
+      endDot: svgEl ? svgEl.querySelector('.chart-end-dot') : null,
+      hoverLayer: svgEl ? svgEl.querySelector('.chart-hover-layer') : null,
+      crosshair: svgEl ? svgEl.querySelector('.chart-crosshair') : null,
+      halo: svgEl ? svgEl.querySelector('.chart-active-halo') : null,
+      activeDot: svgEl ? svgEl.querySelector('.chart-active-dot') : null,
+      tooltip,
+      tooltipValText: valText,
+      tooltipTime: timeRow,
+    };
+
+    bindChartInteractions(container);
   }
 
   function renderHistoryCharts(data) {
