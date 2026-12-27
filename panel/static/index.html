@@ -880,6 +880,174 @@
               </div>
             </div>
 
+            <!-- Website Visitor Analytics (#panel-hosting-analytics) -->
+            <div id="panel-hosting-analytics" class="grid-row" aria-label="Statistik Pengunjung Website">
+              <div class="grid-cell">
+                <div class="cell-bar analytics-header-bar">
+                  <div class="cell-bar-title-group">
+                    <h3 class="cell-title mono">Statistik Pengunjung</h3>
+                    <span id="analytics-logging-badge" class="badge">Memeriksa…</span>
+                  </div>
+                  <div class="analytics-controls">
+                    <label for="select-analytics-host" class="sr-only">Filter Website</label>
+                    <select id="select-analytics-host" name="analytics_host" class="form-select analytics-host-select mono" aria-label="Filter Website">
+                      <option value="all" selected>Semua Website</option>
+                    </select>
+
+                    <div class="segmented-control segmented-control--compact" role="group" aria-label="Rentang waktu analitik">
+                      <button type="button" id="btn-analytics-24h" class="segment-btn" data-analytics-range="24h" aria-pressed="false">24J</button>
+                      <button type="button" id="btn-analytics-7d" class="segment-btn is-selected" data-analytics-range="7d" aria-pressed="true">7H</button>
+                      <button type="button" id="btn-analytics-30d" class="segment-btn" data-analytics-range="30d" aria-pressed="false">30H</button>
+                    </div>
+
+                    <button type="button" id="btn-analytics-bots" class="btn btn--xs analytics-bots-btn" aria-pressed="false">Sertakan Bot</button>
+                    <button type="button" id="btn-refresh-analytics" class="btn btn--xs">Segarkan</button>
+                    <button type="button" id="btn-clear-analytics" class="btn btn--xs btn--danger">Reset Log</button>
+                  </div>
+                </div>
+
+                <!-- 1-Click Enable Banner (hidden when logging_enabled === true) -->
+                <div id="analytics-enable-banner" class="analytics-enable-banner" role="note" hidden>
+                  <div class="analytics-enable-copy">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="10"></circle>
+                      <line x1="12" y1="16" x2="12" y2="12"></line>
+                      <line x1="12" y1="8" x2="12.01" y2="8"></line>
+                    </svg>
+                    <div>
+                      <strong>Pelacakan Pengunjung Belum Aktif:</strong> Aktifkan JSON access log Caddy (<code id="analytics-log-path" class="mono" translate="no">/data/access.log</code>, rotasi 10&nbsp;MB otomatis) untuk merekam kunjungan, IP unik, negara, perangkat, dan sumber trafik tanpa script eksternal.
+                    </div>
+                  </div>
+                  <button type="button" id="btn-enable-analytics" class="btn btn--xs btn--primary">Aktifkan Pelacakan Pengunjung</button>
+                </div>
+
+                <!-- 4-Cell KPI Strip -->
+                <div class="analytics-kpi-strip" aria-label="Ringkasan Metrik Pengunjung">
+                  <div class="analytics-kpi-cell">
+                    <span class="telemetry-label mono">Total Kunjungan</span>
+                    <div id="analytics-kpi-views" class="analytics-kpi-val mono">--</div>
+                    <span id="analytics-kpi-requests" class="analytics-kpi-meta mono">-- total req</span>
+                  </div>
+
+                  <div class="analytics-kpi-cell">
+                    <span class="telemetry-label mono">Pengunjung Unik</span>
+                    <div id="analytics-kpi-unique" class="analytics-kpi-val mono">--</div>
+                    <span class="analytics-kpi-meta">IP unik terdeteksi</span>
+                  </div>
+
+                  <div class="analytics-kpi-cell">
+                    <span class="telemetry-label mono">Bot / Crawler</span>
+                    <div id="analytics-kpi-bots" class="analytics-kpi-val mono">--</div>
+                    <span class="analytics-kpi-meta">Googlebot, dll.</span>
+                  </div>
+
+                  <div class="analytics-kpi-cell">
+                    <span class="telemetry-label mono">Bandwidth &amp; Error</span>
+                    <div id="analytics-kpi-bw" class="analytics-kpi-val mono">--</div>
+                    <span id="analytics-kpi-errors" class="analytics-kpi-meta mono">0 error 4xx/5xx</span>
+                  </div>
+                </div>
+
+                <!-- Interactive Dual-Series Visitor Trend Chart -->
+                <div class="analytics-chart-block">
+                  <div class="analytics-chart-head">
+                    <div class="analytics-chart-legend">
+                      <span class="chart-title">
+                        <span class="chart-dot chart-dot--amber" aria-hidden="true"></span>
+                        <span>Kunjungan</span>
+                      </span>
+                      <span class="chart-title analytics-legend-sub">
+                        <span class="chart-dot chart-dot--emerald" aria-hidden="true"></span>
+                        <span>Pengunjung Unik</span>
+                      </span>
+                    </div>
+                    <span id="analytics-chart-meta" class="cell-meta mono">7 hari terakhir</span>
+                  </div>
+                  <div id="analytics-chart-svg" class="chart-canvas analytics-chart-canvas" role="img" aria-label="Grafik Tren Kunjungan dan Pengunjung Unik"></div>
+                </div>
+
+                <!-- 4-Panel Breakdown Grid (2x2 Desktop, 1-col Mobile) -->
+                <div class="analytics-breakdown-grid" aria-label="Rincian Trafik Pengunjung">
+                  <div class="analytics-panel-cell">
+                    <div class="analytics-panel-head">
+                      <h4 class="analytics-panel-title mono">Halaman Terpopuler</h4>
+                      <span class="cell-meta mono">kunjungan</span>
+                    </div>
+                    <div id="analytics-pages-list" class="analytics-bar-list">
+                      <div class="analytics-list-empty">Memuat data halaman…</div>
+                    </div>
+                  </div>
+
+                  <div class="analytics-panel-cell">
+                    <div class="analytics-panel-head">
+                      <h4 class="analytics-panel-title mono">Negara Pengunjung</h4>
+                      <span class="cell-meta mono">asal IP</span>
+                    </div>
+                    <div id="analytics-countries-list" class="analytics-bar-list">
+                      <div class="analytics-list-empty">Memuat data negara…</div>
+                    </div>
+                  </div>
+
+                  <div class="analytics-panel-cell">
+                    <div class="analytics-panel-head">
+                      <h4 class="analytics-panel-title mono">Perangkat &amp; Browser</h4>
+                      <span class="cell-meta mono">distribusi</span>
+                    </div>
+                    <div id="analytics-devices-list" class="analytics-devices-split">
+                      <div class="analytics-list-empty">Memuat data perangkat…</div>
+                    </div>
+                  </div>
+
+                  <div class="analytics-panel-cell">
+                    <div class="analytics-panel-head">
+                      <h4 class="analytics-panel-title mono">Sumber Trafik / Referer</h4>
+                      <span class="cell-meta mono">asal kunjungan</span>
+                    </div>
+                    <div id="analytics-referers-list" class="analytics-bar-list">
+                      <div class="analytics-list-empty">Memuat sumber trafik…</div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Recent Visitors Table -->
+                <div class="sub-block sub-block--border-top">
+                  <div class="cell-bar analytics-visitors-bar">
+                    <div class="cell-bar-title-group">
+                      <h4 class="cell-title mono">Pengunjung Terbaru</h4>
+                      <span id="analytics-visitors-count" class="badge mono">0 kunjungan</span>
+                    </div>
+                    <div class="files-search-wrap analytics-visitor-search-wrap">
+                      <svg class="files-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="11" cy="11" r="8"></circle>
+                        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                      </svg>
+                      <label for="input-analytics-visitor-filter" class="sr-only">Cari pengunjung</label>
+                      <input type="search" id="input-analytics-visitor-filter" name="analytics_visitor_filter" class="form-input files-search-input analytics-visitor-filter-input" placeholder="Cari IP, negara, halaman, perangkat…" autocomplete="off" spellcheck="false">
+                    </div>
+                  </div>
+                  <div class="data-table-wrap">
+                    <table class="data-table analytics-visitors-table" aria-label="Daftar Pengunjung Terbaru">
+                      <thead>
+                        <tr>
+                          <th>Waktu</th>
+                          <th>IP &amp; Negara</th>
+                          <th>Website &amp; Halaman</th>
+                          <th>Perangkat &amp; Browser</th>
+                          <th>Sumber</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody id="analytics-visitors-tbody">
+                        <tr>
+                          <td colspan="6" class="table-empty">Memuat daftar pengunjung terbaru…</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <!-- Split Row: Static Sites & Security Notice (Left 5) + Caddyfile Editor (Right 7) -->
             <div class="grid-row grid-row--split-5-7">
               <div class="grid-cell">

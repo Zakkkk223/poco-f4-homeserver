@@ -441,19 +441,205 @@ pub fn validate_site_hostname(raw: &str) -> Result<String, String> {
     Ok(host)
 }
 
+pub const POCO_ANALYTICS_SNIPPET: &str = "(poco_analytics) {\n\tlog {\n\t\toutput file /data/access.log {\n\t\t\troll_size 10mb\n\t\t\troll_keep 5\n\t\t\troll_keep_for 720h\n\t\t}\n\t\tformat json\n\t}\n}";
+
+fn caddy_brace_delta(active: &str) -> i32 {
+    let bytes = active.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut delta = 0i32;
+    for &b in bytes {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match b {
+            b'\\' if in_double => escaped = true,
+            b'"' if !in_single => in_double = !in_double,
+            b'\'' if !in_double => in_single = !in_single,
+            b'{' if !in_single && !in_double => delta += 1,
+            b'}' if !in_single && !in_double => delta -= 1,
+            _ => {}
+        }
+    }
+    delta
+}
+
+fn caddyfile_defines_analytics_snippet(content: &str) -> bool {
+    let mut depth = 0i32;
+    for line in content.lines() {
+        let active = strip_caddy_comment(line).trim();
+        if depth == 0
+            && active
+                .strip_prefix("(poco_analytics)")
+                .is_some_and(|rest| rest.trim() == "{")
+        {
+            return true;
+        }
+        depth = (depth + caddy_brace_delta(active)).max(0);
+    }
+    false
+}
+
+fn line_has_analytics_or_log(active: &str) -> bool {
+    let trimmed = active.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with("log{") {
+        return true;
+    }
+    let mut toks = trimmed.split_whitespace();
+    if let Some(first) = toks.next() {
+        if first == "import" && toks.next() == Some("poco_analytics") {
+            return true;
+        }
+        if first == "log" {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn caddyfile_has_analytics(content: &str) -> bool {
+    content.lines().any(|line| {
+        let active = strip_caddy_comment(line);
+        active.contains("poco_analytics") || active.contains("/data/access.log")
+    })
+}
+
+pub fn enable_caddyfile_analytics(existing: &str) -> String {
+    let lines: Vec<&str> = existing.lines().collect();
+    let has_snippet = caddyfile_defines_analytics_snippet(existing);
+
+    let mut global_block_end: Option<usize> = None;
+    let mut inject_after_lines: std::collections::HashSet<usize> = std::collections::HashSet::new();
+
+    let mut i = 0usize;
+    while i < lines.len() {
+        let active = strip_caddy_comment(lines[i]).trim();
+        let delta = caddy_brace_delta(active);
+
+        if active == "{" && delta > 0 {
+            let mut depth = delta;
+            let mut j = i + 1;
+            while j < lines.len() && depth > 0 {
+                let a = strip_caddy_comment(lines[j]).trim();
+                depth += caddy_brace_delta(a);
+                if depth <= 0 {
+                    break;
+                }
+                j += 1;
+            }
+            let end_idx = j.min(lines.len().saturating_sub(1));
+            if global_block_end.is_none() {
+                global_block_end = Some(end_idx);
+            }
+            i = end_idx + 1;
+            continue;
+        }
+
+        if active.starts_with('(') && active.ends_with('{') && delta > 0 {
+            // Skip snippet blocks such as `(poco_analytics) { ... }` or user snippets.
+            let mut depth = delta;
+            let mut j = i + 1;
+            while j < lines.len() && depth > 0 {
+                let a = strip_caddy_comment(lines[j]).trim();
+                depth += caddy_brace_delta(a);
+                if depth <= 0 {
+                    break;
+                }
+                j += 1;
+            }
+            i = j.min(lines.len().saturating_sub(1)) + 1;
+            continue;
+        }
+
+        if !active.is_empty() && active.ends_with('{') && delta > 0 {
+            // Top-level site block (e.g., `:80 {`, `http://foo.com {`, `foo.com {`).
+            let start_idx = i;
+            let mut depth = delta;
+            let mut j = i + 1;
+            let mut already_logged = false;
+            while j < lines.len() && depth > 0 {
+                let a = strip_caddy_comment(lines[j]).trim();
+                let next_depth = depth + caddy_brace_delta(a);
+                if next_depth > 0 && line_has_analytics_or_log(a) {
+                    already_logged = true;
+                }
+                depth = next_depth;
+                if depth <= 0 {
+                    break;
+                }
+                j += 1;
+            }
+            if !already_logged {
+                inject_after_lines.insert(start_idx);
+            }
+            i = j.min(lines.len().saturating_sub(1)) + 1;
+            continue;
+        }
+
+        i += 1;
+    }
+
+    let mut out_lines: Vec<String> = Vec::with_capacity(lines.len() + 16);
+
+    if !has_snippet && global_block_end.is_none() {
+        for sline in POCO_ANALYTICS_SNIPPET.lines() {
+            out_lines.push(sline.to_string());
+        }
+        if !lines.is_empty() && !lines[0].trim().is_empty() {
+            out_lines.push(String::new());
+        }
+    }
+
+    for (idx, &line) in lines.iter().enumerate() {
+        out_lines.push(line.to_string());
+
+        if inject_after_lines.contains(&idx) {
+            out_lines.push("\timport poco_analytics".to_string());
+        }
+
+        if !has_snippet && global_block_end == Some(idx) {
+            out_lines.push(String::new());
+            for sline in POCO_ANALYTICS_SNIPPET.lines() {
+                out_lines.push(sline.to_string());
+            }
+            if let Some(next_line) = lines.get(idx + 1) {
+                if !next_line.trim().is_empty() {
+                    out_lines.push(String::new());
+                }
+            }
+        }
+    }
+
+    let mut out = out_lines.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out
+}
+
 pub fn upsert_caddyfile_site_block(
     existing: &str,
     hostname: &str,
     site_name: &str,
     spa: bool,
 ) -> String {
+    let analytics_line = if caddyfile_defines_analytics_snippet(existing) {
+        "\timport poco_analytics\n"
+    } else {
+        ""
+    };
     let block = if spa {
         format!(
-            "http://{hostname} {{\n\tencode zstd gzip\n\troot * /srv/sites/{site_name}\n\ttry_files {{path}} /index.html\n\tfile_server\n}}\n"
+            "http://{hostname} {{\n{analytics_line}\tencode zstd gzip\n\troot * /srv/sites/{site_name}\n\ttry_files {{path}} /index.html\n\tfile_server\n}}\n"
         )
     } else {
         format!(
-            "http://{hostname} {{\n\tencode zstd gzip\n\troot * /srv/sites/{site_name}\n\tfile_server\n}}\n"
+            "http://{hostname} {{\n{analytics_line}\tencode zstd gzip\n\troot * /srv/sites/{site_name}\n\tfile_server\n}}\n"
         )
     };
 
@@ -732,6 +918,16 @@ pub struct CronUpdateRequest {
 pub struct RevokeAllSessionsRequest {
     #[serde(default)]
     pub keep_current: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct HostingAnalyticsQuery {
+    #[serde(default)]
+    pub range: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_bool_lenient")]
+    pub include_bots: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -1325,6 +1521,103 @@ pub struct StaticSiteDeployResponse {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct HostingAnalyticsSummary {
+    pub page_views: u64,
+    pub unique_visitors: u64,
+    pub bot_views: u64,
+    pub total_requests: u64,
+    pub bandwidth_bytes: u64,
+    pub error_4xx_5xx: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalyticsSeriesPoint {
+    pub ts: String,
+    pub label: String,
+    pub views: u64,
+    pub unique_visitors: u64,
+    pub bots: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalyticsPageStat {
+    pub host: String,
+    pub path: String,
+    pub views: u64,
+    pub unique_visitors: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalyticsCountryStat {
+    pub code: String,
+    pub name: String,
+    pub views: u64,
+    pub unique_visitors: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalyticsBreakdownStat {
+    pub label: String,
+    pub views: u64,
+    pub percent: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalyticsRefererStat {
+    pub source: String,
+    pub views: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalyticsRecentVisit {
+    pub ts: String,
+    pub ip: String,
+    pub country_code: String,
+    pub country_name: String,
+    pub host: String,
+    pub path: String,
+    pub status: u16,
+    pub device: String,
+    pub os: String,
+    pub browser: String,
+    pub referer: String,
+    pub is_bot: bool,
+    pub user_agent: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostingAnalyticsResponse {
+    pub logging_enabled: bool,
+    pub log_file_exists: bool,
+    pub log_path: String,
+    pub range: String,
+    pub selected_host: String,
+    pub include_bots: bool,
+    pub hosts: Vec<String>,
+    pub summary: HostingAnalyticsSummary,
+    pub series: Vec<AnalyticsSeriesPoint>,
+    pub top_pages: Vec<AnalyticsPageStat>,
+    pub top_countries: Vec<AnalyticsCountryStat>,
+    pub top_devices: Vec<AnalyticsBreakdownStat>,
+    pub top_browsers: Vec<AnalyticsBreakdownStat>,
+    pub top_referers: Vec<AnalyticsRefererStat>,
+    pub recent_visitors: Vec<AnalyticsRecentVisit>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostingAnalyticsEnableResponse {
+    pub ok: bool,
+    pub output: String,
+    pub logging_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostingAnalyticsClearResponse {
+    pub ok: bool,
+    pub message: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1441,5 +1734,78 @@ mod tests {
         assert_eq!(updated.matches("http://app.example.com {").count(), 1);
         assert!(updated.contains("/srv/sites/my-app-v2"));
         assert!(!updated.contains("try_files"));
+    }
+
+    #[test]
+    fn test_caddyfile_analytics_helper_idempotency_and_preservation() {
+        let base = concat!(
+            "# Header comment mentioning poco_analytics and /data/access.log\n",
+            "{\n",
+            "\tauto_https off\n",
+            "}\n",
+            "\n",
+            "(custom_headers) {\n",
+            "\theader X-Test \"1\"\n",
+            "}\n",
+            "\n",
+            ":80 {\n",
+            "\tencode zstd gzip\n",
+            "\troot * /srv/sites/default\n",
+            "\tfile_server\n",
+            "}\n",
+            "\n",
+            "http://custom.example.com {\n",
+            "\tlog {\n",
+            "\t\toutput file /data/custom.log\n",
+            "\t}\n",
+            "\treverse_proxy host.docker.internal:4000\n",
+            "}\n",
+            "\n",
+            "http://blog.example.com {\n",
+            "\tencode zstd gzip\n",
+            "\ttry_files {path} /index.html\n",
+            "\tfile_server\n",
+            "}\n",
+        );
+
+        // Comments mentioning poco_analytics must NOT count as enabled
+        assert!(!caddyfile_has_analytics(base));
+
+        let once = enable_caddyfile_analytics(base);
+        assert!(caddyfile_has_analytics(&once));
+        assert!(validate_caddyfile_content(&once).is_ok());
+
+        // Snippet defined once, right after global options block
+        assert_eq!(once.matches("(poco_analytics) {").count(), 1);
+        let global_end = once.find("auto_https off\n}").unwrap();
+        let snippet_pos = once.find("(poco_analytics) {").unwrap();
+        let first_site_pos = once.find(":80 {").unwrap();
+        assert!(snippet_pos > global_end && snippet_pos < first_site_pos);
+
+        // Injected into :80 and blog.example.com, NOT into global block, (custom_headers), or custom.example.com (already has log {)
+        assert_eq!(once.matches("\timport poco_analytics").count(), 2);
+        assert!(once.contains(":80 {\n\timport poco_analytics\n"));
+        assert!(once.contains("http://blog.example.com {\n\timport poco_analytics\n"));
+        assert!(!once.contains("(custom_headers) {\n\timport poco_analytics"));
+        assert!(!once.contains("http://custom.example.com {\n\timport poco_analytics"));
+
+        // Strictly idempotent
+        let twice = enable_caddyfile_analytics(&once);
+        assert_eq!(once, twice);
+
+        // Without global options block: inserts snippet at top and stays idempotent
+        let no_global = ":80 {\n\troot * /srv/sites/default\n\tfile_server\n}\n";
+        let ng_once = enable_caddyfile_analytics(no_global);
+        assert!(ng_once.starts_with("(poco_analytics) {\n"));
+        assert!(ng_once.contains(":80 {\n\timport poco_analytics\n"));
+        assert!(validate_caddyfile_content(&ng_once).is_ok());
+        assert_eq!(ng_once, enable_caddyfile_analytics(&ng_once));
+
+        // upsert_caddyfile_site_block auto-imports poco_analytics when snippet exists
+        let deployed = upsert_caddyfile_site_block(&once, "new.example.com", "new-site", true);
+        assert!(deployed.contains("http://new.example.com {\n\timport poco_analytics\n"));
+        assert!(deployed.contains("try_files {path} /index.html"));
+        assert!(validate_caddyfile_content(&deployed).is_ok());
+        assert_eq!(deployed, enable_caddyfile_analytics(&deployed));
     }
 }

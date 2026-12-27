@@ -13,7 +13,8 @@ use sysinfo::{Disks, Networks, ProcessesToUpdate, System};
 
 use crate::archive::{self, ArchiveError, MAX_INSPECT_ENTRIES};
 use crate::models::{
-    cron_human_label, extract_cron_script_name, is_allowed_action, is_allowed_compose_service,
+    caddyfile_has_analytics, cron_human_label, enable_caddyfile_analytics,
+    extract_cron_script_name, is_allowed_action, is_allowed_compose_service,
     is_allowed_log_source, is_allowed_service_action, is_allowed_systemd_unit,
     upsert_caddyfile_site_block, validate_backup_filename, validate_caddyfile_content,
     validate_cron_command, validate_cron_schedule, validate_docker_name, validate_http_url,
@@ -21,7 +22,8 @@ use crate::models::{
     ArchiveEntryInfo, BackupEntry, BackupInspectResponse, BackupsResponse, BatteryInfo,
     ContainerStatInfo, CronDeleteResponse, CronJob, CronListResponse, CronMutateResponse,
     CronRunResponse, DiskInfo, DockerContainerInfo, DockerPruneResponse, DockerUpdateResponse,
-    HostingActionResponse, HostingContainerStatus, HostingSiteInfo, HostingStatusResponse,
+    HostingActionResponse, HostingAnalyticsClearResponse, HostingAnalyticsEnableResponse,
+    HostingAnalyticsResponse, HostingContainerStatus, HostingSiteInfo, HostingStatusResponse,
     HostingToggleResponse, LinksConfig, LinksRequest, LogsResponse, NetworkInfo, NetworkPortInfo,
     NetworkPortsResponse, OverviewResponse, PowerConfigRequest, PowerConfigResponse, ProcessInfo,
     ProcessesResponse, RamInfo, ServicesResponse, StaticSiteDeployResponse, SystemdServiceInfo,
@@ -1002,6 +1004,14 @@ pub trait SystemDriver: Send + Sync {
         upload_filename: &str,
         file_bytes: &[u8],
     ) -> Result<StaticSiteDeployResponse, DriverError>;
+    fn get_hosting_analytics(
+        &self,
+        range: &str,
+        host: &str,
+        include_bots: bool,
+    ) -> HostingAnalyticsResponse;
+    fn enable_hosting_analytics(&self) -> Result<HostingAnalyticsEnableResponse, DriverError>;
+    fn clear_hosting_analytics(&self) -> Result<HostingAnalyticsClearResponse, DriverError>;
     fn check_update(&self) -> UpdateCheckResponse;
     fn apply_update(&self) -> Result<UpdateApplyResponse, DriverError>;
     fn get_processes(&self, sort: &str) -> ProcessesResponse;
@@ -1050,6 +1060,8 @@ struct DemoState {
     caddyfile: String,
     sites: Vec<HostingSiteInfo>,
     cron_jobs: Vec<CronJob>,
+    analytics_logging_enabled: bool,
+    analytics_cleared: bool,
 }
 
 pub struct DemoSystemDriver {
@@ -1235,7 +1247,19 @@ impl DemoSystemDriver {
             "\tauto_https off\n",
             "}\n",
             "\n",
+            "(poco_analytics) {\n",
+            "\tlog {\n",
+            "\t\toutput file /data/access.log {\n",
+            "\t\t\troll_size 10mb\n",
+            "\t\t\troll_keep 5\n",
+            "\t\t\troll_keep_for 720h\n",
+            "\t\t}\n",
+            "\t\tformat json\n",
+            "\t}\n",
+            "}\n",
+            "\n",
             ":80 {\n",
+            "\timport poco_analytics\n",
             "\tencode zstd gzip\n",
             "\troot * /srv/sites/default\n",
             "\tfile_server\n",
@@ -1292,6 +1316,8 @@ impl DemoSystemDriver {
                 caddyfile: default_caddyfile,
                 sites,
                 cron_jobs,
+                analytics_logging_enabled: true,
+                analytics_cleared: false,
             }),
             demo_sites_dir,
         }
@@ -1638,6 +1664,7 @@ impl SystemDriver for DemoSystemDriver {
         validate_caddyfile_content(content).map_err(DriverError::Validation)?;
         let mut st = self.state.lock().unwrap();
         st.caddyfile = content.to_string();
+        st.analytics_logging_enabled = caddyfile_has_analytics(content);
         st.logs.entry("caddy".to_string()).or_default().push(format!(
             "{} [INFO] Caddyfile diperbarui & konfigurasi di-reload (mode demo)",
             now_iso()
@@ -1940,6 +1967,60 @@ impl SystemDriver for DemoSystemDriver {
                     "[DEMO] Situs '{slug}' ({clean_host}) berhasil di-deploy ({extracted_files} berkas) dan Caddyfile diperbarui."
                 )
             },
+        })
+    }
+
+    fn get_hosting_analytics(
+        &self,
+        range: &str,
+        host: &str,
+        include_bots: bool,
+    ) -> HostingAnalyticsResponse {
+        let (logging_enabled, cleared) = {
+            let st = self.state.lock().unwrap();
+            (st.analytics_logging_enabled, st.analytics_cleared)
+        };
+        if cleared {
+            crate::analytics::empty_analytics(
+                range,
+                host,
+                include_bots,
+                logging_enabled,
+                true,
+                "/home/server/stacks/homeserver/caddy/data/access.log".to_string(),
+            )
+        } else {
+            crate::analytics::build_demo_analytics(range, host, include_bots, logging_enabled)
+        }
+    }
+
+    fn enable_hosting_analytics(&self) -> Result<HostingAnalyticsEnableResponse, DriverError> {
+        let mut st = self.state.lock().unwrap();
+        let updated = enable_caddyfile_analytics(&st.caddyfile);
+        validate_caddyfile_content(&updated).map_err(DriverError::Validation)?;
+        st.caddyfile = updated;
+        st.analytics_logging_enabled = true;
+        st.logs.entry("caddy".to_string()).or_default().push(format!(
+            "{} [INFO] Snippet (poco_analytics) diaktifkan di Caddyfile & Caddy di-reload (mode demo)",
+            now_iso()
+        ));
+        Ok(HostingAnalyticsEnableResponse {
+            ok: true,
+            output: "[DEMO] Snippet (poco_analytics) berhasil ditambahkan ke Caddyfile, divalidasi, dan Caddy di-reload.".to_string(),
+            logging_enabled: true,
+        })
+    }
+
+    fn clear_hosting_analytics(&self) -> Result<HostingAnalyticsClearResponse, DriverError> {
+        let mut st = self.state.lock().unwrap();
+        st.analytics_cleared = true;
+        st.logs.entry("caddy".to_string()).or_default().push(format!(
+            "{} [INFO] Log statistik pengunjung (/data/access.log) dikosongkan (mode demo)",
+            now_iso()
+        ));
+        Ok(HostingAnalyticsClearResponse {
+            ok: true,
+            message: "[DEMO] Log statistik pengunjung berhasil dikosongkan.".to_string(),
         })
     }
 
@@ -2621,6 +2702,73 @@ impl LiveSystemDriver {
         }
         candidates[0].clone()
     }
+
+    fn parse_docker_mounts(raw: &str) -> HashMap<String, PathBuf> {
+        let mut map = HashMap::new();
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some((dest, src)) = trimmed.split_once('=') {
+                let d = dest.trim();
+                let s = src.trim();
+                if !d.is_empty() && !s.is_empty() {
+                    map.insert(d.to_string(), PathBuf::from(s));
+                }
+            }
+        }
+        map
+    }
+
+    fn inspect_caddy_mounts() -> HashMap<String, PathBuf> {
+        let fmt = "{{range .Mounts}}{{.Destination}}={{.Source}}\n{{end}}";
+        let Ok((0, out, _)) = Self::run_cmd("docker", &["inspect", "--format", fmt, "caddy"], 4)
+        else {
+            return HashMap::new();
+        };
+        Self::parse_docker_mounts(&out)
+    }
+
+    fn hosting_dir_from_mounts(mounts: &HashMap<String, PathBuf>) -> Option<PathBuf> {
+        if let Some(caddyfile_src) = mounts.get("/etc/caddy/Caddyfile") {
+            if let Some(hosting_dir) = caddyfile_src.parent().and_then(|p| p.parent()) {
+                if hosting_dir.components().count() > 1 {
+                    return Some(hosting_dir.to_path_buf());
+                }
+            }
+        }
+        if let Some(sites_src) = mounts.get("/srv/sites") {
+            if let Some(hosting_dir) = sites_src.parent() {
+                if hosting_dir.components().count() > 1 {
+                    return Some(hosting_dir.to_path_buf());
+                }
+            }
+        }
+        None
+    }
+
+    fn caddy_data_dir_from_mounts(mounts: &HashMap<String, PathBuf>) -> Option<PathBuf> {
+        mounts
+            .get("/data")
+            .filter(|p| !p.as_os_str().is_empty())
+            .cloned()
+    }
+
+    pub fn find_hosting_dir() -> PathBuf {
+        let mounts = Self::inspect_caddy_mounts();
+        Self::hosting_dir_from_mounts(&mounts).unwrap_or_else(Self::find_compose_dir)
+    }
+
+    pub fn find_caddy_data_dir() -> PathBuf {
+        let mounts = Self::inspect_caddy_mounts();
+        if let Some(data_dir) = Self::caddy_data_dir_from_mounts(&mounts) {
+            return data_dir;
+        }
+        let hosting_dir =
+            Self::hosting_dir_from_mounts(&mounts).unwrap_or_else(Self::find_compose_dir);
+        hosting_dir.join("caddy").join("data")
+    }
 }
 
 impl SystemDriver for LiveSystemDriver {
@@ -2996,8 +3144,8 @@ impl SystemDriver for LiveSystemDriver {
     }
 
     fn get_hosting_status(&self) -> HostingStatusResponse {
-        let compose_dir = Self::find_compose_dir();
-        let caddyfile_path = compose_dir.join("caddy").join("Caddyfile");
+        let hosting_dir = Self::find_hosting_dir();
+        let caddyfile_path = hosting_dir.join("caddy").join("Caddyfile");
         let caddyfile = fs::read_to_string(&caddyfile_path).unwrap_or_default();
 
         let containers = Self::read_docker_containers();
@@ -3015,7 +3163,7 @@ impl SystemDriver for LiveSystemDriver {
             }
         };
 
-        let env_map = parse_env_file(&compose_dir.join(".env"));
+        let env_map = parse_env_file(&hosting_dir.join(".env"));
         let env_token = env_map
             .get("CLOUDFLARE_TUNNEL_TOKEN")
             .map(|s| s.trim().to_string())
@@ -3030,7 +3178,7 @@ impl SystemDriver for LiveSystemDriver {
             .as_deref()
             .is_some_and(|t| !t.is_empty() && !t.starts_with("ISI_"));
 
-        let sites_dir = compose_dir.join("sites");
+        let sites_dir = hosting_dir.join("sites");
         let mut sites = Vec::new();
         if let Ok(rd) = fs::read_dir(&sites_dir) {
             for entry in rd.flatten() {
@@ -3057,8 +3205,8 @@ impl SystemDriver for LiveSystemDriver {
     fn save_caddyfile(&self, content: &str) -> Result<HostingActionResponse, DriverError> {
         validate_caddyfile_content(content).map_err(DriverError::Validation)?;
 
-        let compose_dir = Self::find_compose_dir();
-        let caddy_dir = compose_dir.join("caddy");
+        let hosting_dir = Self::find_hosting_dir();
+        let caddy_dir = hosting_dir.join("caddy");
         fs::create_dir_all(&caddy_dir)
             .map_err(|e| DriverError::Execution(format!("Gagal membuat direktori caddy: {e}")))?;
 
@@ -3197,7 +3345,12 @@ impl SystemDriver for LiveSystemDriver {
     }
 
     fn toggle_hosting(&self, enabled: bool) -> Result<HostingToggleResponse, DriverError> {
-        let compose_dir = Self::find_compose_dir();
+        let hosting_dir = Self::find_hosting_dir();
+        let compose_dir = if hosting_dir.join("docker-compose.yml").is_file() {
+            hosting_dir
+        } else {
+            Self::find_compose_dir()
+        };
         let compose_file = compose_dir.join("docker-compose.yml");
         let cf = compose_file.to_string_lossy().to_string();
 
@@ -3580,8 +3733,8 @@ impl SystemDriver for LiveSystemDriver {
             ));
         }
 
-        let compose_dir = Self::find_compose_dir();
-        let sites_dir = compose_dir.join("sites");
+        let hosting_dir = Self::find_hosting_dir();
+        let sites_dir = hosting_dir.join("sites");
         fs::create_dir_all(&sites_dir)
             .map_err(|e| DriverError::Execution(format!("Gagal membuat folder sites: {e}")))?;
         let canonical_sites = fs::canonicalize(&sites_dir)
@@ -3618,7 +3771,7 @@ impl SystemDriver for LiveSystemDriver {
 
         let mut caddy_reloaded = false;
         if !clean_host.is_empty() {
-            let caddyfile_path = compose_dir.join("caddy").join("Caddyfile");
+            let caddyfile_path = hosting_dir.join("caddy").join("Caddyfile");
             let existing = fs::read_to_string(&caddyfile_path).unwrap_or_default();
             let updated_cf = upsert_caddyfile_site_block(&existing, &clean_host, &slug, spa);
             validate_caddyfile_content(&updated_cf).map_err(DriverError::Validation)?;
@@ -3651,6 +3804,136 @@ impl SystemDriver for LiveSystemDriver {
                     "Situs '{slug}' ({clean_host}) berhasil di-deploy ({extracted_files} berkas) dan Caddyfile diperbarui."
                 )
             },
+        })
+    }
+
+    fn get_hosting_analytics(
+        &self,
+        range: &str,
+        host: &str,
+        include_bots: bool,
+    ) -> HostingAnalyticsResponse {
+        let env_log = std::env::var("POCO_PANEL_CADDY_LOG")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+
+        let mounts = Self::inspect_caddy_mounts();
+        let hosting_dir =
+            Self::hosting_dir_from_mounts(&mounts).unwrap_or_else(Self::find_compose_dir);
+        let caddyfile_path = hosting_dir.join("caddy").join("Caddyfile");
+        let caddyfile = fs::read_to_string(&caddyfile_path).unwrap_or_default();
+        let logging_enabled = caddyfile_has_analytics(&caddyfile);
+
+        let primary_log = env_log.unwrap_or_else(|| {
+            Self::caddy_data_dir_from_mounts(&mounts)
+                .unwrap_or_else(|| hosting_dir.join("caddy").join("data"))
+                .join("access.log")
+        });
+
+        let log_paths = crate::analytics::collect_caddy_log_paths(&primary_log);
+        crate::analytics::analyze_caddy_logs(
+            &log_paths,
+            range,
+            host,
+            include_bots,
+            logging_enabled,
+            primary_log.to_string_lossy().to_string(),
+        )
+    }
+
+    fn enable_hosting_analytics(&self) -> Result<HostingAnalyticsEnableResponse, DriverError> {
+        let hosting_dir = Self::find_hosting_dir();
+        let caddyfile_path = hosting_dir.join("caddy").join("Caddyfile");
+        let existing = fs::read_to_string(&caddyfile_path).map_err(|_| {
+            DriverError::Validation(format!(
+                "Caddyfile belum ditemukan di {}.",
+                caddyfile_path.display()
+            ))
+        })?;
+        if existing.trim().is_empty() {
+            return Err(DriverError::Validation(
+                "Caddyfile kosong. Simpan konfigurasi dasar terlebih dahulu.".to_string(),
+            ));
+        }
+
+        let updated = enable_caddyfile_analytics(&existing);
+        validate_caddyfile_content(&updated).map_err(DriverError::Validation)?;
+        let save_res = self.save_caddyfile(&updated)?;
+        let logging_enabled = caddyfile_has_analytics(&updated);
+
+        Ok(HostingAnalyticsEnableResponse {
+            ok: save_res.ok,
+            output: save_res.output,
+            logging_enabled,
+        })
+    }
+
+    fn clear_hosting_analytics(&self) -> Result<HostingAnalyticsClearResponse, DriverError> {
+        let env_log = std::env::var("POCO_PANEL_CADDY_LOG")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let is_env_override = env_log.is_some();
+
+        let primary_log = env_log.unwrap_or_else(|| Self::find_caddy_data_dir().join("access.log"));
+        let log_paths = crate::analytics::collect_caddy_log_paths(&primary_log);
+
+        let mut host_err: Option<String> = None;
+        for path in &log_paths {
+            if *path == primary_log {
+                if let Err(e) = fs::write(path, b"") {
+                    host_err = Some(format!("Gagal mengosongkan {}: {e}", path.display()));
+                }
+            } else if let Err(e) = fs::remove_file(path) {
+                host_err = Some(format!("Gagal menghapus {}: {e}", path.display()));
+            }
+        }
+
+        if let Some(err_msg) = host_err {
+            if is_env_override {
+                return Err(DriverError::Execution(err_msg));
+            }
+            // Fallback for root-owned /data/access.log created by caddy:2-alpine container
+            match Self::run_cmd(
+                "docker",
+                &[
+                    "exec",
+                    "caddy",
+                    "sh",
+                    "-c",
+                    "rm -f /data/access-*.log && (: > /data/access.log)",
+                ],
+                10,
+            ) {
+                Ok((0, _, _)) => {}
+                Ok((_, out, err)) => {
+                    return Err(DriverError::Execution(format!(
+                        "{err_msg} (fallback docker exec gagal: {})",
+                        format!("{out}{err}").trim()
+                    )));
+                }
+                Err(e) => {
+                    return Err(DriverError::Execution(format!("{err_msg} ({e})")));
+                }
+            }
+        }
+
+        if !is_env_override {
+            let containers = Self::read_docker_containers();
+            let caddy_running = containers
+                .iter()
+                .any(|c| c.name == "caddy" && c.state == "running");
+            if caddy_running {
+                let _ = self.reload_caddy();
+            }
+        }
+
+        Ok(HostingAnalyticsClearResponse {
+            ok: true,
+            message: "Log statistik pengunjung berhasil dikosongkan.".to_string(),
         })
     }
 
@@ -4270,5 +4553,26 @@ mod tests {
 
         let prune_out = "Deleted Images:\nTotal reclaimed space: 184.2MB\nTotal: 64.4MB\n";
         assert_eq!(parse_docker_reclaimed(prune_out), "184.2MB + 64.4MB");
+    }
+
+    #[test]
+    fn test_parse_caddy_docker_mounts_derives_hosting_and_data_dirs() {
+        let sample = concat!(
+            "/etc/caddy/Caddyfile=/home/server/poco-f4-homeserver/ubuntu/caddy/Caddyfile\n",
+            "/data=/home/server/poco-f4-homeserver/ubuntu/caddy/data\n",
+            "/config=/home/server/poco-f4-homeserver/ubuntu/caddy/config\n",
+            "/srv/sites=/home/server/poco-f4-homeserver/ubuntu/sites\n",
+        );
+        let mounts = LiveSystemDriver::parse_docker_mounts(sample);
+        assert_eq!(
+            LiveSystemDriver::hosting_dir_from_mounts(&mounts),
+            Some(PathBuf::from("/home/server/poco-f4-homeserver/ubuntu"))
+        );
+        assert_eq!(
+            LiveSystemDriver::caddy_data_dir_from_mounts(&mounts),
+            Some(PathBuf::from(
+                "/home/server/poco-f4-homeserver/ubuntu/caddy/data"
+            ))
+        );
     }
 }

@@ -20,8 +20,20 @@
 	auto_https off
 }
 
+(poco_analytics) {
+	log {
+		output file /data/access.log {
+			roll_size 10mb
+			roll_keep 5
+			roll_keep_for 720h
+		}
+		format json
+	}
+}
+
 # 1. Default / halaman tes hosting (menjawab http://caddy:80 jika domain belum dipetakan)
 :80 {
+	import poco_analytics
 	encode zstd gzip
 	root * /srv/sites/default
 	file_server

@@ -1,16 +1,16 @@
-# POCO Panel v3.1 — Web Control Center (Rust / Axum)
+# POCO Panel v3.2 — Web Control Center (Rust / Axum)
 
 Panel kontrol web ringan (*self-hosted*, **1 file binary Rust tunggal** dengan frontend PWA tertanam langsung di dalam binary, pemakaian RAM **~6–12 MB**, tema **Dark & Light Precision Technical Grid**) untuk **POCO F4 (`munch`) Home Server** (`LineageOS 23.2` + `Ki-Kernel` + `Droidspaces` Ubuntu 24.04 + Docker + `9Router` + `Hermes Agent & WebUI` + `AI Ecosystem` + `Homelab Services` + `Tailscale` / `Cloudflare Tunnel`).
 
 ---
 
-## Fitur Utama (v3.1)
+## Fitur Utama (v3.2)
 
 - **Ringkasan Real-Time, Grafik Persisten 7 Hari & Pusat Event:** Pemantauan CPU, RAM, ZRAM (`zstd`), Storage UFS, Jaringan, status daya/suhu, lengkap dengan **Grafik SVG Interaktif (`1J` / `6J` / `24J` / `7H`)** yang mendukung hover kursor (PC) & sentuh-geser (*scrubbing* di HP), tersimpan persisten di `~/.config/poco-metrics-history.json`, serta **Lonceng Pusat Event & Notifikasi** (deteksi reboot, suhu tinggi, baterai *discharging*, backup, Docker, & audit login).
 - **Quick Launch Hub Lengkap:** Akses satu klik ke seluruh layanan — **Hermes WebUI**, **9Router**, **Uptime Kuma**, **n8n**, **AdGuard Home**, **Vaultwarden**, dan **Stirling PDF** — baik lewat Tailscale Serve maupun domain Cloudflare kustom.
 - **Daya & Kernel (`Ki-Kernel`):** Saklar **Hardware Bypass Charging** (`/proc/bypass_charging`), **Fast Charge** (`/proc/fast_charge`), pemilih **Ki-Profile** (`0` Hemat Daya, `1` Seimbang, `2` Performa), serta konfigurasi batas cas & alert Telegram (`~/.config/poco-watchdog.env` `chmod 600`).
 - **Layanan, Docker Update/Prune & Mini `htop`:** Kontrol `start / stop / restart`, **Perbarui Container (Pull & Recreate)** per layanan, **Bersihkan Cache/Image (`docker prune`)**, serta **Monitor Resource (`htop` mini)** untuk **CPU/RAM per Container** (dengan indikator **`Aman (Mem=0)`** anti-bug kernel 4.19 `shrink_node_memcg`) dan **Top 12 Proses**.
-- **Tab Hosting (`Caddy` + `Cloudflare Tunnel`) & Wizard Deploy Website 1 Klik:** Pantau status `caddy`/`cloudflared`, **Editor `Caddyfile`** dengan proteksi anti-ekspose port privat & backup otomatis, **Reload Caddy**, serta **Wizard "+ Tambah Website Baru"** (upload `.zip` atau `index.html`, otomatis ekstrak, buat blok `Caddyfile` + opsi SPA, dan reload Caddy).
+- **Tab Hosting (`Caddy` + `Cloudflare Tunnel`), Statistik Pengunjung & Wizard Website 1 Klik:** Pantau status `caddy`/`cloudflared`, **Statistik Pengunjung Website** (total kunjungan, pengunjung unik, negara via `Cf-Ipcountry`, IP asli `Cf-Connecting-Ip`, perangkat/browser, manusia vs bot, halaman terpopuler, referer, grafik tren ganda interaktif `24J`/`7H`/`30H`, serta aktivasi log JSON Caddy 1 klik), **Editor `Caddyfile`** anti-port privat, **Reload Caddy**, serta **Wizard "+ Tambah Website Baru"** (`.zip` / `index.html` + mode SPA).
 - **Tab Berkas (Built-in File Manager):** Penjelajah berkas langsung di dalam binary Rust (**tanpa container Docker FileBrowser tambahan**): *drag & drop* berkas maupun **seluruh folder**, tombol **Unggah Folder**, **Kompres ke `.zip`** & **Ekstrak `.zip`/`.tar.gz`/`.tar`** (dengan proteksi Zip-Slip & zip-bomb), editor teks (`Ctrl+S`), pratinjau gambar, serta proteksi *path traversal* & blokir berkas sensitif.
 - **Tab Terminal (Web Terminal Interaktif):** Sesi terminal interaktif berbasis **WebSocket PTY** (`/api/terminal/ws`) dengan proteksi anti-CSWSH, riwayat perintah, dan tombol bantu mobile.
 - **Sistem, Log Streaming, Cron Visual, Port & Keamanan:** **Live Tail Log (SSE)** real-time dengan *Pause/Resume*, filter kata kunci, & **Unduh Log**; **Inspeksi Isi & Unduh Arsip Backup**; **Manajer Jadwal Cron Visual** (tambah/edit pakai preset, toggle, & jalankan langsung); **Inspector Port Aktif (`ss`)**; **Manajemen Sesi Login & Audit Akses** (cabut sesi / keluar semua perangkat); serta **Auto-Update Binary POCO Panel** 1 klik dari GitHub Releases.

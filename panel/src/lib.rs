@@ -1,3 +1,4 @@
+pub mod analytics;
 pub mod archive;
 pub mod drivers;
 pub mod events;
@@ -45,10 +46,11 @@ use crate::models::{
     CronCreateRequest, CronUpdateRequest, EventReadRequest, FileCompressRequest,
     FileContentSaveRequest, FileDeleteRequest, FileExtractRequest, FileMkdirRequest,
     FileRenameRequest, FilesDownloadQuery, FilesListQuery, FilesPathQuery, FilesUploadQuery,
-    HealthResponse, LinksRequest, LinksSaveResponse, LoginAuditEntry, LoginRequest, LogsQuery,
-    MetricsQuery, PowerConfigRequest, PowerConfigSaveResponse, PowerUpdateResponse, ProcessesQuery,
-    ProfileRequest, RevokeAllSessionsRequest, RevokeAllSessionsResponse, RevokeSessionResponse,
-    SessionPublicInfo, ToggleRequest, APP_VERSION, AUTH_COOKIE_NAME,
+    HealthResponse, HostingAnalyticsQuery, LinksRequest, LinksSaveResponse, LoginAuditEntry,
+    LoginRequest, LogsQuery, MetricsQuery, PowerConfigRequest, PowerConfigSaveResponse,
+    PowerUpdateResponse, ProcessesQuery, ProfileRequest, RevokeAllSessionsRequest,
+    RevokeAllSessionsResponse, RevokeSessionResponse, SessionPublicInfo, ToggleRequest,
+    APP_VERSION, AUTH_COOKIE_NAME,
 };
 
 // Embedded PWA frontend assets (single-binary deployment on POCO F4!)
@@ -1623,6 +1625,69 @@ async fn api_hosting_deploy_site(
     }
 }
 
+async fn api_hosting_analytics(
+    State(state): State<AppState>,
+    Query(q): Query<HostingAnalyticsQuery>,
+) -> Response {
+    let driver = state.driver.clone();
+    let range = q.range.unwrap_or_else(|| "7d".to_string());
+    let host = q.host.unwrap_or_else(|| "all".to_string());
+    let include_bots = q.include_bots;
+    match tokio::task::spawn_blocking(move || {
+        driver.get_hosting_analytics(&range, &host, include_bots)
+    })
+    .await
+    {
+        Ok(data) => Json(data).into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_hosting_analytics_enable(State(state): State<AppState>) -> Response {
+    let driver = state.driver.clone();
+    match tokio::task::spawn_blocking(move || driver.enable_hosting_analytics()).await {
+        Ok(Ok(res)) => {
+            let level = if res.ok { "success" } else { "error" };
+            state.events.record(
+                level,
+                "hosting",
+                "Statistik pengunjung diaktifkan",
+                res.output.chars().take(180).collect::<String>(),
+            );
+            Json(res).into_response()
+        }
+        Ok(Err(e)) => driver_error_to_response(e),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_hosting_analytics_clear(
+    State(state): State<AppState>,
+    body: Option<Json<ActionRequest>>,
+) -> Response {
+    let confirmed = body.map(|Json(p)| p.confirm).unwrap_or(false);
+    if !confirmed {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Konfirmasi eksplisit diperlukan untuk menghapus log statistik pengunjung (kirim {\"confirm\": true}).",
+        );
+    }
+    let driver = state.driver.clone();
+    match tokio::task::spawn_blocking(move || driver.clear_hosting_analytics()).await {
+        Ok(Ok(res)) => {
+            state.events.record(
+                "info",
+                "hosting",
+                "Log statistik pengunjung dibersihkan",
+                res.message.clone(),
+            );
+            Json(res).into_response()
+        }
+        Ok(Err(e)) => driver_error_to_response(e),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 async fn api_update_check(State(state): State<AppState>) -> Response {
     let driver = state.driver.clone();
     match tokio::task::spawn_blocking(move || driver.check_update()).await {
@@ -1991,6 +2056,15 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/hosting/sites/deploy",
             post(api_hosting_deploy_site).layer(DefaultBodyLimit::max(upload_body_limit)),
+        )
+        .route("/api/hosting/analytics", get(api_hosting_analytics))
+        .route(
+            "/api/hosting/analytics/enable",
+            post(api_hosting_analytics_enable),
+        )
+        .route(
+            "/api/hosting/analytics/clear",
+            post(api_hosting_analytics_clear),
         )
         .route("/api/update/check", get(api_update_check))
         .route("/api/update/apply", post(api_update_apply))

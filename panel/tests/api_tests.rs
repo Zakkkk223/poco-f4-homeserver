@@ -3018,5 +3018,338 @@ async fn test_v31_hosting_static_site_deploy_wizard() {
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }
 
+#[tokio::test]
+async fn test_v32_hosting_analytics_ranges_filters_enable_and_clear() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+    std::env::remove_var("POCO_PANEL_CADDY_LOG");
+    let app = demo_app();
+
+    // 1. Verify 24h, 7d, 30d ranges & complete JSON schema
+    let (st, _, b24) = send_req(
+        &app,
+        Method::GET,
+        "/api/hosting/analytics?range=24h&host=all&include_bots=0",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let a24 = parse_json(&b24);
+    assert_eq!(a24["logging_enabled"], true);
+    assert_eq!(a24["log_file_exists"], true);
+    assert!(a24["log_path"].as_str().unwrap().ends_with("access.log"));
+    assert_eq!(a24["range"], "24h");
+    assert_eq!(a24["selected_host"], "all");
+    assert_eq!(a24["include_bots"], false);
+    assert_eq!(a24["series"].as_array().unwrap().len(), 24);
+    assert!(a24["series"][0]["label"].as_str().unwrap().ends_with(":00"));
+    assert_eq!(a24["hosts"], json!(["porto.tagihyuk.my.id", "tagihyuk.my.id"]));
+
+    let (st, _, b7) = send_req(
+        &app,
+        Method::GET,
+        "/api/hosting/analytics?range=7d&host=all&include_bots=0",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let a7 = parse_json(&b7);
+    assert_eq!(a7["range"], "7d");
+    assert_eq!(a7["series"].as_array().unwrap().len(), 7);
+    assert!(a7["summary"]["page_views"].as_u64().unwrap() > a24["summary"]["page_views"].as_u64().unwrap());
+    assert!(a7["summary"]["unique_visitors"].as_u64().unwrap() > 0);
+    assert!(a7["summary"]["bot_views"].as_u64().unwrap() > 0);
+    assert!(a7["summary"]["total_requests"].as_u64().unwrap() > a7["summary"]["page_views"].as_u64().unwrap());
+    assert!(a7["summary"]["bandwidth_bytes"].as_u64().unwrap() > 0);
+    assert!(a7["summary"]["error_4xx_5xx"].is_u64());
+
+    // Validate top_* and recent_visitors item schemas
+    let top_page = &a7["top_pages"].as_array().unwrap()[0];
+    assert!(top_page["host"].is_string());
+    assert!(top_page["path"].is_string());
+    assert!(top_page["views"].as_u64().unwrap() > 0);
+    assert!(top_page["unique_visitors"].as_u64().unwrap() > 0);
+
+    let top_country = &a7["top_countries"].as_array().unwrap()[0];
+    assert!(top_country["code"].is_string());
+    assert!(top_country["name"].is_string());
+    assert!(top_country["views"].as_u64().unwrap() > 0);
+    assert!(top_country["unique_visitors"].as_u64().unwrap() > 0);
+
+    let top_dev = &a7["top_devices"].as_array().unwrap()[0];
+    assert!(top_dev["label"].is_string());
+    assert!(top_dev["views"].as_u64().unwrap() > 0);
+    assert!(top_dev["percent"].as_f64().unwrap() > 0.0);
+
+    let top_br = &a7["top_browsers"].as_array().unwrap()[0];
+    assert!(top_br["label"].is_string());
+    assert!(top_br["views"].as_u64().unwrap() > 0);
+    assert!(top_br["percent"].as_f64().unwrap() > 0.0);
+
+    let top_ref = &a7["top_referers"].as_array().unwrap()[0];
+    assert!(top_ref["source"].is_string());
+    assert!(top_ref["views"].as_u64().unwrap() > 0);
+
+    let recent = a7["recent_visitors"].as_array().unwrap();
+    assert!(!recent.is_empty());
+    assert!(recent.len() <= 50);
+    assert!(recent.iter().all(|v| v["is_bot"] == false));
+    let sample_v = &recent[0];
+    for key in [
+        "ts",
+        "ip",
+        "country_code",
+        "country_name",
+        "host",
+        "path",
+        "device",
+        "os",
+        "browser",
+        "referer",
+        "user_agent",
+    ] {
+        assert!(sample_v[key].is_string(), "missing string field {key}");
+    }
+    assert!(sample_v["status"].is_u64());
+    assert!(sample_v["is_bot"].is_boolean());
+
+    let (st, _, b30) = send_req(
+        &app,
+        Method::GET,
+        "/api/hosting/analytics?range=30d",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let a30 = parse_json(&b30);
+    assert_eq!(a30["range"], "30d");
+    assert_eq!(a30["series"].as_array().unwrap().len(), 30);
+    assert!(a30["summary"]["page_views"].as_u64().unwrap() > a7["summary"]["page_views"].as_u64().unwrap());
+
+    // 2. Host filter isolates selected host while returning all observed hosts
+    let (st, _, b_host) = send_req(
+        &app,
+        Method::GET,
+        "/api/hosting/analytics?range=7d&host=porto.tagihyuk.my.id&include_bots=0",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let a_host = parse_json(&b_host);
+    assert_eq!(a_host["selected_host"], "porto.tagihyuk.my.id");
+    assert_eq!(a_host["hosts"], json!(["porto.tagihyuk.my.id", "tagihyuk.my.id"]));
+    assert!(a_host["summary"]["page_views"].as_u64().unwrap() > 0);
+    assert!(a_host["summary"]["page_views"].as_u64().unwrap() < a7["summary"]["page_views"].as_u64().unwrap());
+    assert!(a_host["recent_visitors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|v| v["host"] == "porto.tagihyuk.my.id"));
+
+    // 3. include_bots=1 includes bots in page_views & recent_visitors
+    let (st, _, b_bots) = send_req(
+        &app,
+        Method::GET,
+        "/api/hosting/analytics?range=7d&host=all&include_bots=1",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let a_bots = parse_json(&b_bots);
+    assert_eq!(a_bots["include_bots"], true);
+    assert_eq!(
+        a_bots["summary"]["page_views"].as_u64().unwrap(),
+        a7["summary"]["page_views"].as_u64().unwrap() + a7["summary"]["bot_views"].as_u64().unwrap()
+    );
+    assert!(a_bots["recent_visitors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["is_bot"] == true));
+
+    // 4. Disable analytics in Caddyfile then re-enable via POST /api/hosting/analytics/enable
+    let plain_caddyfile = "{\n\tauto_https off\n}\n\n:80 {\n\troot * /srv/sites/default\n\tfile_server\n}\n";
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/hosting/caddyfile",
+        Some(json!({ "content": plain_caddyfile })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, b_off) = send_req(&app, Method::GET, "/api/hosting/analytics", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&b_off)["logging_enabled"], false);
+
+    let (st, _, b_en) = send_req(
+        &app,
+        Method::POST,
+        "/api/hosting/analytics/enable",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let en = parse_json(&b_en);
+    assert_eq!(en["ok"], true);
+    assert_eq!(en["logging_enabled"], true);
+    assert!(!en["output"].as_str().unwrap().is_empty());
+
+    let (st, _, b_status) = send_req(&app, Method::GET, "/api/hosting/status", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    let updated_cf = parse_json(&b_status)["caddyfile"].as_str().unwrap().to_string();
+    assert!(updated_cf.contains("(poco_analytics) {"));
+    assert!(updated_cf.contains("\timport poco_analytics"));
+
+    // 5. Clear requires confirm: true
+    let (st, _, _) = send_req(&app, Method::POST, "/api/hosting/analytics/clear", None, &[]).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/hosting/analytics/clear",
+        Some(json!({ "confirm": false })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _, b_clr) = send_req(
+        &app,
+        Method::POST,
+        "/api/hosting/analytics/clear",
+        Some(json!({ "confirm": true })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let clr = parse_json(&b_clr);
+    assert_eq!(clr["ok"], true);
+    assert!(!clr["message"].as_str().unwrap().is_empty());
+
+    let (st, _, b_after) = send_req(&app, Method::GET, "/api/hosting/analytics?range=7d", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    let after = parse_json(&b_after);
+    assert_eq!(after["summary"]["page_views"], 0);
+    assert_eq!(after["summary"]["total_requests"], 0);
+    assert!(after["recent_visitors"].as_array().unwrap().is_empty());
+    assert_eq!(after["series"].as_array().unwrap().len(), 7);
+
+    // Events recorded for enable + clear
+    let (st, _, b_ev) = send_req(&app, Method::GET, "/api/events", None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    let events = parse_json(&b_ev)["events"].as_array().unwrap().clone();
+    assert!(events.iter().any(|e| e["category"] == "hosting" && e["title"].as_str().unwrap().contains("Statistik")));
+    assert!(events.iter().any(|e| e["category"] == "hosting" && e["title"].as_str().unwrap().contains("dibersihkan")));
+}
+
+#[tokio::test]
+async fn test_v32_hosting_analytics_auth_csrf_and_live_log_file() {
+    let _g = ENV_LOCK.lock().unwrap();
+    std::env::set_var("POCO_PANEL_PASSWORD", "analytics-secret-32");
+    std::env::remove_var("POCO_PANEL_CADDY_LOG");
+    let app = demo_app();
+
+    // 1. Unauthenticated access blocked with 401 on all 3 routes
+    let (st, _, _) = send_req(&app, Method::GET, "/api/hosting/analytics", None, &[]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _, _) = send_req(&app, Method::POST, "/api/hosting/analytics/enable", None, &[]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/hosting/analytics/clear",
+        Some(json!({ "confirm": true })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // 2. Cross-site POST blocked by CSRF guard with 403 even with valid token
+    for uri in ["/api/hosting/analytics/enable", "/api/hosting/analytics/clear"] {
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            uri,
+            Some(json!({ "confirm": true })),
+            &[
+                ("X-Panel-Token", "analytics-secret-32"),
+                ("sec-fetch-site", "cross-site"),
+            ],
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "CSRF must reject cross-site POST to {uri}");
+    }
+
+    // 3. Authenticated same-origin request succeeds
+    let (st, _, body) = send_req(
+        &app,
+        Method::GET,
+        "/api/hosting/analytics?range=7d",
+        None,
+        &[("X-Panel-Token", "analytics-secret-32")],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(parse_json(&body)["summary"]["page_views"].as_u64().unwrap() > 0);
+
+    // 4. LiveSystemDriver parses real Caddy JSON access.log via POCO_PANEL_CADDY_LOG and clears it
+    std::env::remove_var("POCO_PANEL_PASSWORD");
+    let tmp = TempDir::new().unwrap();
+    let log_file = tmp.path().join("access.log");
+    let rolled_file = tmp.path().join("access-2026-12-26.log");
+    let now_ts = chrono::Utc::now().timestamp() as f64 - 120.0;
+    let line = format!(
+        r#"{{"level":"info","ts":{now_ts},"msg":"handled request","request":{{"remote_ip":"172.18.0.2","host":"tagihyuk.my.id","uri":"/live-test","headers":{{"Cf-Connecting-Ip":["114.124.210.99"],"Cf-Ipcountry":["ID"],"User-Agent":["Mozilla/5.0 (Linux; Android 14; POCO F4) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"]}}}},"status":200,"size":4096}}"#
+    );
+    std::fs::write(&log_file, format!("{line}\n")).unwrap();
+    std::fs::write(&rolled_file, format!("{line}\n")).unwrap();
+    std::env::set_var("POCO_PANEL_CADDY_LOG", &log_file);
+
+    let live_app = build_router(AppState::new(Arc::new(
+        poco_panel::drivers::LiveSystemDriver::new(),
+    )));
+    let (st, _, body) = send_req(
+        &live_app,
+        Method::GET,
+        "/api/hosting/analytics?range=24h",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let parsed = parse_json(&body);
+    assert_eq!(parsed["log_file_exists"], true);
+    assert_eq!(parsed["log_path"], log_file.to_string_lossy().as_ref());
+    assert_eq!(parsed["summary"]["page_views"], 2);
+    assert_eq!(parsed["summary"]["unique_visitors"], 1);
+    assert_eq!(parsed["recent_visitors"][0]["path"], "/live-test");
+    assert_eq!(parsed["recent_visitors"][0]["country_name"], "Indonesia");
+
+    // Clear truncates primary access.log and removes rolled sibling
+    let (st, _, body) = send_req(
+        &live_app,
+        Method::POST,
+        "/api/hosting/analytics/clear",
+        Some(json!({ "confirm": true })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(parse_json(&body)["ok"], true);
+    assert!(!rolled_file.exists());
+    assert_eq!(std::fs::read_to_string(&log_file).unwrap(), "");
+
+    std::env::remove_var("POCO_PANEL_CADDY_LOG");
+}
+
 
 

@@ -209,6 +209,15 @@
       selectedFile: null,
       xhr: null,
     },
+    analytics: {
+      range: '7d',
+      host: 'all',
+      includeBots: false,
+      filterQuery: '',
+      data: null,
+      recentVisitors: [],
+      reqSeq: 0,
+    },
   };
 
   /* ------------------------------------------------------------------------
@@ -375,6 +384,9 @@
 
     if (state.historyData) {
       renderHistoryCharts(state.historyData);
+    }
+    if (state.analytics.data) {
+      renderAnalyticsChart(state.analytics.data);
     }
   }
 
@@ -842,6 +854,7 @@
       fetchProcesses();
     } else if (viewName === 'hosting') {
       fetchHostingStatus(false);
+      fetchHostingAnalytics(true);
     } else if (viewName === 'files') {
       fetchFiles(state.files.currentPath, false);
     } else if (viewName === 'terminal') {
@@ -1119,6 +1132,7 @@
     if (refs) {
       if (refs.hoverLayer) refs.hoverLayer.setAttribute('display', 'none');
       if (refs.endDot) refs.endDot.removeAttribute('display');
+      if (refs.endDotSecondary) refs.endDotSecondary.removeAttribute('display');
       if (refs.tooltip) refs.tooltip.classList.remove('is-visible');
     }
   }
@@ -1145,10 +1159,107 @@
     );
   }
 
+  function showAnalyticsChartPoint(container, clientX) {
+    const st = container._chartState;
+    const refs = container._chartRefs;
+    if (!st || !refs || !refs.svg || !Array.isArray(st.series) || !st.series.length) return;
+
+    const svgRect = refs.svg.getBoundingClientRect();
+    const contRect = container.getBoundingClientRect();
+    if (svgRect.width <= 0 || svgRect.height <= 0) return;
+
+    const svgX = ((clientX - svgRect.left) / svgRect.width) * st.width;
+    const clampedPlotX = Math.max(st.padLeft, Math.min(st.padLeft + st.plotW, svgX));
+
+    let idx = 0;
+    let cx;
+    let cyViews;
+    let cyUnique;
+    if (st.series.length === 1) {
+      idx = 0;
+      cx = st.padLeft + st.plotW / 2;
+      cyViews = st.viewsCoords[0][1];
+      cyUnique = st.uniqueCoords[0][1];
+    } else {
+      const ratio = (clampedPlotX - st.padLeft) / (st.plotW || 1);
+      idx = Math.max(0, Math.min(st.series.length - 1, Math.round(ratio * (st.series.length - 1))));
+      cx = st.viewsCoords[idx][0];
+      cyViews = st.viewsCoords[idx][1];
+      cyUnique = st.uniqueCoords[idx][1];
+    }
+
+    const pt = st.series[idx];
+    const cxStr = cx.toFixed(1);
+    const cyViewsStr = cyViews.toFixed(1);
+    const cyUniqueStr = cyUnique.toFixed(1);
+    const topCy = Math.min(cyViews, cyUnique);
+
+    if (refs.crosshair) {
+      refs.crosshair.setAttribute('x1', cxStr);
+      refs.crosshair.setAttribute('x2', cxStr);
+      refs.crosshair.setAttribute('y1', topCy.toFixed(1));
+      refs.crosshair.setAttribute('y2', st.yBottom.toFixed(1));
+    }
+    if (refs.halo) {
+      refs.halo.setAttribute('cx', cxStr);
+      refs.halo.setAttribute('cy', cyViewsStr);
+    }
+    if (refs.activeDot) {
+      refs.activeDot.setAttribute('cx', cxStr);
+      refs.activeDot.setAttribute('cy', cyViewsStr);
+    }
+    if (refs.activeDotSecondary) {
+      refs.activeDotSecondary.setAttribute('cx', cxStr);
+      refs.activeDotSecondary.setAttribute('cy', cyUniqueStr);
+    }
+    if (refs.hoverLayer) refs.hoverLayer.removeAttribute('display');
+    if (refs.endDot) refs.endDot.setAttribute('display', 'none');
+    if (refs.endDotSecondary) refs.endDotSecondary.setAttribute('display', 'none');
+
+    if (refs.tooltip && refs.tooltipViewsText && refs.tooltipUniqueText && refs.tooltipTime) {
+      refs.tooltipViewsText.textContent = `${NUM_INT_FMT.format(pt.views)} kunjungan`;
+      refs.tooltipUniqueText.textContent = `${NUM_INT_FMT.format(pt.unique_visitors)} pengunjung unik`;
+      if (refs.tooltipBotsRow && refs.tooltipBotsText) {
+        if (pt.bots > 0) {
+          refs.tooltipBotsText.textContent = `${NUM_INT_FMT.format(pt.bots)} bot`;
+          refs.tooltipBotsRow.hidden = false;
+        } else {
+          refs.tooltipBotsRow.hidden = true;
+        }
+      }
+      refs.tooltipTime.textContent = pt.label || formatChartTooltipTime(pt.ts);
+      refs.tooltip.classList.add('is-visible');
+
+      const px = svgRect.left - contRect.left + (cx / st.width) * svgRect.width;
+      const pyViews = svgRect.top - contRect.top + (cyViews / st.height) * svgRect.height;
+
+      const tipW = refs.tooltip.offsetWidth || 148;
+      const tipH = refs.tooltip.offsetHeight || 62;
+      const halfW = tipW / 2;
+      const minCenter = halfW + 4;
+      const maxCenter = Math.max(minCenter, contRect.width - halfW - 4);
+      const clampedCenter = Math.max(minCenter, Math.min(maxCenter, px));
+      const arrowOffset = Math.max(-(halfW - 10), Math.min(halfW - 10, px - clampedCenter));
+      const aboveY = pyViews - tipH - 12;
+      const flipBelow = aboveY < -8;
+      const topY = flipBelow ? pyViews + 12 : aboveY;
+
+      refs.tooltip.classList.toggle('is-below', flipBelow);
+      refs.tooltip.style.left = `${clampedCenter.toFixed(1)}px`;
+      refs.tooltip.style.top = `${topY.toFixed(1)}px`;
+      refs.tooltip.style.setProperty('--arrow-offset', `${arrowOffset.toFixed(1)}px`);
+    }
+  }
+
   function showChartPointAtClientX(container, clientX) {
     const st = container._chartState;
     const refs = container._chartRefs;
-    if (!st || !refs || !refs.svg || !st.validPoints.length) return;
+    if (!st || !refs || !refs.svg) return;
+    if (st.mode === 'analytics') {
+      showAnalyticsChartPoint(container, clientX);
+      return;
+    }
+    if (!st.validPoints.length) return;
 
     const svgRect = refs.svg.getBoundingClientRect();
     const contRect = container.getBoundingClientRect();
@@ -2749,6 +2860,7 @@
         res?.ok === false ? 'warning' : 'success'
       );
       await fetchHostingStatus(false);
+      fetchHostingAnalytics(true);
     } catch (err) {
       showToast(err.message || 'Gagal me-reload Caddy.', 'error');
     } finally {
@@ -2794,6 +2906,7 @@
         res?.ok === false ? 'warning' : 'success'
       );
       await fetchHostingStatus(false);
+      fetchHostingAnalytics(true);
     } catch (err) {
       const msg = err.message || 'Gagal menyimpan Caddyfile.';
       showFormError(errEl, msg);
@@ -2952,6 +3065,7 @@
       if (xhr.status >= 200 && xhr.status < 300) {
         closeSiteDeployModal();
         fetchHostingStatus(true);
+        fetchHostingAnalytics(true);
         showToast(
           data?.message || `Website “${siteName}” berhasil di-deploy!`,
           'success'
@@ -3005,6 +3119,971 @@
     });
 
     xhr.send(formData);
+  }
+
+  /* ------------------------------------------------------------------------
+     Website Visitor Analytics (#panel-hosting-analytics) — Pure DOM & SVG
+     ------------------------------------------------------------------------ */
+  function createSvgNode(tag, attrs = {}, text = null) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, String(v)));
+    if (text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function computeAnalyticsNiceMax(maxVal) {
+    if (!Number.isFinite(maxVal) || maxVal <= 0) return 4;
+    const raw = maxVal * 1.12;
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const norm = raw / mag;
+    let nice;
+    if (norm <= 1.2) nice = 1.2;
+    else if (norm <= 1.6) nice = 1.6;
+    else if (norm <= 2) nice = 2;
+    else if (norm <= 2.4) nice = 2.4;
+    else if (norm <= 3) nice = 3;
+    else if (norm <= 4) nice = 4;
+    else if (norm <= 5) nice = 5;
+    else if (norm <= 6) nice = 6;
+    else if (norm <= 8) nice = 8;
+    else nice = 10;
+    let top = Math.ceil(nice * mag);
+    if (top < 4) top = 4;
+    if (top % 2 !== 0) top += 1;
+    return top;
+  }
+
+  function formatAnalyticsAxisVal(n) {
+    const v = Math.round(Number(n) || 0);
+    if (v >= 1000000) return `${NUM_1_FMT.format(v / 1000000)}M`;
+    if (v >= 10000) return `${Math.round(v / 1000)}k`;
+    if (v >= 1000) return `${NUM_1_FMT.format(v / 1000)}k`;
+    return String(v);
+  }
+
+  function syncAnalyticsToolbarUI() {
+    ['24h', '7d', '30d'].forEach((r) => {
+      const btn = $(`btn-analytics-${r}`);
+      if (btn) {
+        const selected = state.analytics.range === r;
+        btn.classList.toggle('is-selected', selected);
+        btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+      }
+    });
+
+    const botsBtn = $('btn-analytics-bots');
+    if (botsBtn) {
+      botsBtn.setAttribute('aria-pressed', state.analytics.includeBots ? 'true' : 'false');
+    }
+  }
+
+  function syncAnalyticsHostOptions(hosts, selectedHost) {
+    const sel = $('select-analytics-host');
+    if (!sel) return;
+
+    const currentTarget = String(selectedHost || state.analytics.host || 'all').trim() || 'all';
+    const seen = new Set(['all']);
+    const domains = [];
+
+    if (Array.isArray(hosts)) {
+      hosts.forEach((h) => {
+        const clean = String(h || '').trim();
+        if (clean && !seen.has(clean)) {
+          seen.add(clean);
+          domains.push(clean);
+        }
+      });
+    }
+    if (currentTarget !== 'all' && !seen.has(currentTarget)) {
+      seen.add(currentTarget);
+      domains.push(currentTarget);
+    }
+
+    sel.textContent = '';
+    const allOpt = document.createElement('option');
+    allOpt.value = 'all';
+    allOpt.textContent = 'Semua Website';
+    sel.appendChild(allOpt);
+
+    domains.forEach((domain) => {
+      const opt = document.createElement('option');
+      opt.value = domain;
+      opt.textContent = domain;
+      sel.appendChild(opt);
+    });
+
+    sel.value = seen.has(currentTarget) ? currentTarget : 'all';
+    state.analytics.host = sel.value;
+  }
+
+  function renderAnalyticsChart(data) {
+    const container = $('analytics-chart-svg');
+    if (!container) return;
+
+    const rangeKey = data?.range || state.analytics.range;
+    const rangeLabel =
+      rangeKey === '24h'
+        ? '24 jam terakhir'
+        : rangeKey === '30d'
+          ? '30 hari terakhir'
+          : '7 hari terakhir';
+
+    const rawSeries = Array.isArray(data?.series) ? data.series : [];
+    const series = rawSeries.map((pt) => ({
+      ts: pt?.ts || '',
+      label: String(pt?.label || '').trim() || (pt?.ts ? (rangeKey === '24h' ? formatShortTime(pt.ts) : formatShortDate(pt.ts)) : ''),
+      views: Math.max(0, Number(pt?.views) || 0),
+      unique_visitors: Math.max(0, Number(pt?.unique_visitors) || 0),
+      bots: Math.max(0, Number(pt?.bots) || 0),
+    }));
+
+    setText(
+      'analytics-chart-meta',
+      series.length > 0 ? `${series.length} interval · ${rangeLabel}` : rangeLabel
+    );
+
+    container.textContent = '';
+
+    if (series.length === 0) {
+      container.classList.remove('is-interactive');
+      container._chartState = null;
+      container._chartRefs = null;
+      const empty = document.createElement('div');
+      empty.className = 'chart-empty';
+      empty.textContent =
+        data?.logging_enabled === false
+          ? 'Aktifkan pelacakan pengunjung untuk mulai merekam grafik trafik.'
+          : 'Belum ada data kunjungan pada rentang waktu ini.';
+      container.appendChild(empty);
+      return;
+    }
+
+    const maxVal = series.reduce(
+      (acc, p) => Math.max(acc, p.views, p.unique_visitors),
+      0
+    );
+    const yMax = computeAnalyticsNiceMax(maxVal);
+    const yMid = yMax / 2;
+
+    const width = 640;
+    const height = 164;
+    const padLeft = 44;
+    const padRight = 14;
+    const padTop = 14;
+    const padBottom = 26;
+    const plotW = width - padLeft - padRight;
+    const plotH = height - padTop - padBottom;
+    const yBottom = padTop + plotH;
+
+    const mapY = (v) => {
+      const norm = yMax > 0 ? v / yMax : 0;
+      return padTop + plotH * (1 - Math.max(0, Math.min(1, norm)));
+    };
+
+    const viewsCoords = [];
+    const uniqueCoords = [];
+    if (series.length === 1) {
+      const yV = mapY(series[0].views);
+      const yU = mapY(series[0].unique_visitors);
+      viewsCoords.push([padLeft, yV], [padLeft + plotW, yV]);
+      uniqueCoords.push([padLeft, yU], [padLeft + plotW, yU]);
+    } else {
+      const denom = series.length - 1;
+      for (let i = 0; i < series.length; i += 1) {
+        const x = padLeft + (plotW * i) / denom;
+        viewsCoords.push([x, mapY(series[i].views)]);
+        uniqueCoords.push([x, mapY(series[i].unique_visitors)]);
+      }
+    }
+
+    const buildLinePath = (coords) =>
+      coords
+        .map(([x, y], idx) => `${idx === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`)
+        .join(' ');
+
+    const viewsLinePath = buildLinePath(viewsCoords);
+    const uniqueLinePath = buildLinePath(uniqueCoords);
+    const firstX = viewsCoords[0][0].toFixed(1);
+    const lastX =
+      series.length === 1
+        ? (padLeft + plotW / 2).toFixed(1)
+        : viewsCoords[viewsCoords.length - 1][0].toFixed(1);
+    const lastViewsY = viewsCoords[viewsCoords.length - 1][1].toFixed(1);
+    const lastUniqueY = uniqueCoords[uniqueCoords.length - 1][1].toFixed(1);
+    const areaRightX = viewsCoords[viewsCoords.length - 1][0].toFixed(1);
+    const viewsAreaPath = `${viewsLinePath} L${areaRightX},${yBottom.toFixed(1)} L${firstX},${yBottom.toFixed(1)} Z`;
+
+    const viewsColor = readCssVar('--chart-temp', '#F59E0B');
+    const uniqueColor = readCssVar('--chart-ram', '#4ADE80');
+    const botColor = readCssVar('--chart-cpu', '#67E8F9');
+    const gridStroke = readCssVar('--chart-grid', 'rgba(232,236,230,0.10)');
+    const gridMidStroke = readCssVar('--chart-grid-mid', 'rgba(232,236,230,0.07)');
+    const axisFill = readCssVar('--chart-axis', '#8E988A');
+    const dotStroke = readCssVar('--chart-dot-stroke', '#121412');
+    const crosshairStroke = readCssVar('--chart-crosshair', 'rgba(232,236,230,0.42)');
+
+    const svg = createSvgNode('svg', {
+      class: 'chart-svg',
+      viewBox: `0 0 ${width} ${height}`,
+      'aria-hidden': 'true',
+    });
+
+    const defs = createSvgNode('defs');
+    const grad = createSvgNode('linearGradient', {
+      id: 'grad-analytics-views',
+      x1: '0',
+      y1: '0',
+      x2: '0',
+      y2: '1',
+    });
+    grad.appendChild(createSvgNode('stop', { offset: '0%', 'stop-color': viewsColor, 'stop-opacity': '0.24' }));
+    grad.appendChild(createSvgNode('stop', { offset: '100%', 'stop-color': viewsColor, 'stop-opacity': '0.01' }));
+    defs.appendChild(grad);
+    svg.appendChild(defs);
+
+    const yMidPx = (padTop + plotH / 2).toFixed(1);
+    svg.appendChild(createSvgNode('line', { x1: padLeft, y1: padTop, x2: padLeft + plotW, y2: padTop, stroke: gridStroke, 'stroke-width': '1' }));
+    svg.appendChild(createSvgNode('line', { x1: padLeft, y1: yMidPx, x2: padLeft + plotW, y2: yMidPx, stroke: gridMidStroke, 'stroke-dasharray': '2 3', 'stroke-width': '1' }));
+    svg.appendChild(createSvgNode('line', { x1: padLeft, y1: yBottom, x2: padLeft + plotW, y2: yBottom, stroke: gridStroke, 'stroke-width': '1' }));
+
+    svg.appendChild(createSvgNode('text', { x: padLeft - 6, y: padTop + 3, 'text-anchor': 'end', 'font-family': 'var(--font-mono)', 'font-size': '10', fill: axisFill }, formatAnalyticsAxisVal(yMax)));
+    svg.appendChild(createSvgNode('text', { x: padLeft - 6, y: (padTop + plotH / 2 + 3).toFixed(1), 'text-anchor': 'end', 'font-family': 'var(--font-mono)', 'font-size': '10', fill: axisFill }, formatAnalyticsAxisVal(yMid)));
+    svg.appendChild(createSvgNode('text', { x: padLeft - 6, y: yBottom + 3, 'text-anchor': 'end', 'font-family': 'var(--font-mono)', 'font-size': '10', fill: axisFill }, '0'));
+
+    // X-axis tick labels (up to 5 evenly spaced ticks, zero overlap)
+    const tickSet = new Set();
+    if (series.length === 1) {
+      tickSet.add(0);
+    } else if (series.length <= 5) {
+      for (let i = 0; i < series.length; i += 1) tickSet.add(i);
+    } else {
+      const last = series.length - 1;
+      [0, Math.round(last * 0.25), Math.round(last * 0.5), Math.round(last * 0.75), last].forEach((i) => tickSet.add(i));
+    }
+
+    const tickIndices = Array.from(tickSet).sort((a, b) => a - b);
+    tickIndices.forEach((idx) => {
+      const x =
+        series.length === 1
+          ? padLeft + plotW / 2
+          : viewsCoords[idx][0];
+      const anchor =
+        series.length === 1
+          ? 'middle'
+          : idx === 0
+            ? 'start'
+            : idx === series.length - 1
+              ? 'end'
+              : 'middle';
+      svg.appendChild(
+        createSvgNode(
+          'text',
+          {
+            x: x.toFixed(1),
+            y: height - 5,
+            'text-anchor': anchor,
+            'font-family': 'var(--font-mono)',
+            'font-size': '10',
+            fill: axisFill,
+          },
+          series[idx].label
+        )
+      );
+    });
+
+    svg.appendChild(createSvgNode('path', { d: viewsAreaPath, fill: 'url(#grad-analytics-views)' }));
+    svg.appendChild(createSvgNode('path', {
+      d: uniqueLinePath,
+      fill: 'none',
+      stroke: uniqueColor,
+      'stroke-width': '1.6',
+      'stroke-opacity': '0.92',
+      'stroke-linecap': 'square',
+      'stroke-linejoin': 'miter',
+    }));
+    svg.appendChild(createSvgNode('path', {
+      d: viewsLinePath,
+      fill: 'none',
+      stroke: viewsColor,
+      'stroke-width': '2',
+      'stroke-linecap': 'square',
+      'stroke-linejoin': 'miter',
+    }));
+
+    const endDotSecondary = createSvgNode('circle', {
+      class: 'chart-end-dot-secondary',
+      cx: lastX,
+      cy: lastUniqueY,
+      r: '2.8',
+      fill: uniqueColor,
+      stroke: dotStroke,
+      'stroke-width': '1.4',
+    });
+    const endDot = createSvgNode('circle', {
+      class: 'chart-end-dot',
+      cx: lastX,
+      cy: lastViewsY,
+      r: '3.4',
+      fill: viewsColor,
+      stroke: dotStroke,
+      'stroke-width': '1.6',
+    });
+    svg.appendChild(endDotSecondary);
+    svg.appendChild(endDot);
+
+    const hoverLayer = createSvgNode('g', { class: 'chart-hover-layer', display: 'none' });
+    const crosshair = createSvgNode('line', {
+      class: 'chart-crosshair',
+      x1: lastX,
+      y1: lastViewsY,
+      x2: lastX,
+      y2: yBottom.toFixed(1),
+      stroke: crosshairStroke,
+      'stroke-width': '1.15',
+      'stroke-dasharray': '3 3',
+    });
+    const halo = createSvgNode('circle', {
+      class: 'chart-active-halo',
+      cx: lastX,
+      cy: lastViewsY,
+      r: '7.2',
+      fill: viewsColor,
+      'fill-opacity': '0.22',
+    });
+    const activeDotSecondary = createSvgNode('circle', {
+      class: 'chart-active-dot-secondary',
+      cx: lastX,
+      cy: lastUniqueY,
+      r: '3.2',
+      fill: uniqueColor,
+      stroke: dotStroke,
+      'stroke-width': '1.6',
+    });
+    const activeDot = createSvgNode('circle', {
+      class: 'chart-active-dot',
+      cx: lastX,
+      cy: lastViewsY,
+      r: '4',
+      fill: viewsColor,
+      stroke: dotStroke,
+      'stroke-width': '1.8',
+    });
+    hoverLayer.appendChild(crosshair);
+    hoverLayer.appendChild(halo);
+    hoverLayer.appendChild(activeDotSecondary);
+    hoverLayer.appendChild(activeDot);
+    svg.appendChild(hoverLayer);
+
+    container.appendChild(svg);
+    container.classList.add('is-interactive');
+
+    // Build smart-flipping floating tooltip using pure safe DOM nodes
+    const tooltip = document.createElement('div');
+    tooltip.className = 'chart-tooltip chart-tooltip--analytics';
+    tooltip.setAttribute('aria-hidden', 'true');
+
+    const viewsRow = document.createElement('div');
+    viewsRow.className = 'chart-tooltip-val';
+    const viewsSwatch = document.createElement('span');
+    viewsSwatch.className = 'chart-tooltip-swatch';
+    viewsSwatch.style.backgroundColor = viewsColor;
+    const viewsText = document.createElement('span');
+    viewsRow.appendChild(viewsSwatch);
+    viewsRow.appendChild(viewsText);
+
+    const uniqueRow = document.createElement('div');
+    uniqueRow.className = 'chart-tooltip-sub';
+    const uniqueSwatch = document.createElement('span');
+    uniqueSwatch.className = 'chart-tooltip-swatch';
+    uniqueSwatch.style.backgroundColor = uniqueColor;
+    const uniqueText = document.createElement('span');
+    uniqueRow.appendChild(uniqueSwatch);
+    uniqueRow.appendChild(uniqueText);
+
+    const botsRow = document.createElement('div');
+    botsRow.className = 'chart-tooltip-sub';
+    botsRow.hidden = true;
+    const botsSwatch = document.createElement('span');
+    botsSwatch.className = 'chart-tooltip-swatch';
+    botsSwatch.style.backgroundColor = botColor;
+    const botsText = document.createElement('span');
+    botsRow.appendChild(botsSwatch);
+    botsRow.appendChild(botsText);
+
+    const timeRow = document.createElement('div');
+    timeRow.className = 'chart-tooltip-time';
+
+    tooltip.appendChild(viewsRow);
+    tooltip.appendChild(uniqueRow);
+    tooltip.appendChild(botsRow);
+    tooltip.appendChild(timeRow);
+    container.appendChild(tooltip);
+
+    container._chartPinned = false;
+    container._chartState = {
+      mode: 'analytics',
+      series,
+      viewsCoords,
+      uniqueCoords,
+      width,
+      height,
+      padLeft,
+      plotW,
+      yBottom,
+    };
+    container._chartRefs = {
+      svg,
+      endDot,
+      endDotSecondary,
+      hoverLayer,
+      crosshair,
+      halo,
+      activeDot,
+      activeDotSecondary,
+      tooltip,
+      tooltipViewsText: viewsText,
+      tooltipUniqueText: uniqueText,
+      tooltipBotsRow: botsRow,
+      tooltipBotsText: botsText,
+      tooltipTime: timeRow,
+    };
+
+    bindChartInteractions(container);
+  }
+
+  function buildAnalyticsBarRow({ label, labelMono = false, badgeText = '', badgeClass = '', ccCode = '', countText = '0', subText = '', percent = 0, barClass = '', titleText = '' }) {
+    const item = document.createElement('div');
+    item.className = 'analytics-bar-item';
+
+    const row = document.createElement('div');
+    row.className = 'analytics-bar-row';
+
+    const left = document.createElement('div');
+    left.className = 'analytics-bar-label-wrap';
+
+    if (ccCode) {
+      const cc = document.createElement('span');
+      cc.className = 'analytics-cc-badge mono';
+      cc.textContent = ccCode;
+      left.appendChild(cc);
+    }
+
+    const labelEl = document.createElement('span');
+    labelEl.className = `analytics-bar-label${labelMono ? ' mono' : ''}`;
+    labelEl.textContent = label;
+    if (titleText || label) labelEl.title = titleText || label;
+    left.appendChild(labelEl);
+
+    if (badgeText) {
+      const badge = document.createElement('span');
+      badge.className = badgeClass || 'badge analytics-host-tag mono';
+      badge.textContent = badgeText;
+      badge.title = badgeText;
+      left.appendChild(badge);
+    }
+
+    const metrics = document.createElement('div');
+    metrics.className = 'analytics-bar-metrics mono';
+
+    const countEl = document.createElement('span');
+    countEl.className = 'analytics-bar-count';
+    countEl.textContent = countText;
+    metrics.appendChild(countEl);
+
+    if (subText) {
+      const subEl = document.createElement('span');
+      subEl.className = 'analytics-bar-sub';
+      subEl.textContent = subText;
+      metrics.appendChild(subEl);
+    }
+
+    row.appendChild(left);
+    row.appendChild(metrics);
+
+    const track = document.createElement('div');
+    track.className = 'analytics-bar-track';
+    track.setAttribute('aria-hidden', 'true');
+    const fill = document.createElement('div');
+    fill.className = `analytics-bar-fill${barClass ? ` ${barClass}` : ''}`;
+    const pct = Math.max(0, Math.min(100, Number(percent) || 0));
+    fill.style.width = `${pct > 0 ? Math.max(3, pct).toFixed(1) : '0'}%`;
+    track.appendChild(fill);
+
+    item.appendChild(row);
+    item.appendChild(track);
+    return item;
+  }
+
+  function renderAnalyticsTopPages(pages) {
+    const list = $('analytics-pages-list');
+    if (!list) return;
+    list.textContent = '';
+
+    const items = Array.isArray(pages) ? pages : [];
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'analytics-list-empty';
+      empty.textContent = 'Belum ada data halaman dikunjungi.';
+      list.appendChild(empty);
+      return;
+    }
+
+    const maxViews = Math.max(1, ...items.map((it) => Number(it?.views) || 0));
+    const frag = document.createDocumentFragment();
+    items.forEach((it) => {
+      const pathStr = String(it?.path || '/');
+      const hostStr = String(it?.host || '').trim();
+      const views = Math.max(0, Number(it?.views) || 0);
+      const unique = Math.max(0, Number(it?.unique_visitors) || 0);
+      frag.appendChild(
+        buildAnalyticsBarRow({
+          label: pathStr,
+          labelMono: true,
+          badgeText: hostStr,
+          countText: NUM_INT_FMT.format(views),
+          subText: unique > 0 ? `(${NUM_INT_FMT.format(unique)} unik)` : '',
+          percent: (views / maxViews) * 100,
+          titleText: hostStr ? `${hostStr}${pathStr}` : pathStr,
+        })
+      );
+    });
+    list.appendChild(frag);
+  }
+
+  function renderAnalyticsTopCountries(countries) {
+    const list = $('analytics-countries-list');
+    if (!list) return;
+    list.textContent = '';
+
+    const items = Array.isArray(countries) ? countries : [];
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'analytics-list-empty';
+      empty.textContent = 'Belum ada data negara pengunjung.';
+      list.appendChild(empty);
+      return;
+    }
+
+    const maxViews = Math.max(1, ...items.map((it) => Number(it?.views) || 0));
+    const frag = document.createDocumentFragment();
+    items.forEach((it) => {
+      const rawCode = String(it?.code || '').trim().toUpperCase();
+      const cc = rawCode && rawCode !== 'XX' && rawCode !== '??' ? rawCode.slice(0, 2) : '--';
+      const name = String(it?.name || '').trim() || (cc !== '--' ? cc : 'Tidak Diketahui');
+      const views = Math.max(0, Number(it?.views) || 0);
+      const unique = Math.max(0, Number(it?.unique_visitors) || 0);
+      frag.appendChild(
+        buildAnalyticsBarRow({
+          ccCode: cc,
+          label: name,
+          countText: NUM_INT_FMT.format(views),
+          subText: unique > 0 ? `(${NUM_INT_FMT.format(unique)} unik)` : '',
+          percent: (views / maxViews) * 100,
+          barClass: 'analytics-bar-fill--emerald',
+          titleText: `${name} (${cc})`,
+        })
+      );
+    });
+    list.appendChild(frag);
+  }
+
+  function renderAnalyticsDevicesAndBrowsers(devices, browsers) {
+    const container = $('analytics-devices-list');
+    if (!container) return;
+    container.textContent = '';
+
+    const devItems = Array.isArray(devices) ? devices : [];
+    const brItems = Array.isArray(browsers) ? browsers : [];
+
+    if (devItems.length === 0 && brItems.length === 0) {
+      container.classList.add('analytics-devices-split--empty');
+      const empty = document.createElement('div');
+      empty.className = 'analytics-list-empty';
+      empty.textContent = 'Belum ada data perangkat atau browser.';
+      container.appendChild(empty);
+      return;
+    }
+
+    container.classList.remove('analytics-devices-split--empty');
+
+    const buildSubCol = (title, items, barClass) => {
+      const col = document.createElement('div');
+      col.className = 'analytics-subcol';
+      const heading = document.createElement('div');
+      heading.className = 'analytics-subcol-title mono';
+      heading.textContent = title;
+      col.appendChild(heading);
+
+      if (items.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'analytics-list-empty';
+        empty.textContent = 'Belum ada data.';
+        col.appendChild(empty);
+        return col;
+      }
+
+      const total = Math.max(
+        1,
+        items.reduce((acc, it) => acc + Math.max(0, Number(it?.views) || 0), 0)
+      );
+      items.forEach((it) => {
+        const label = String(it?.label || 'Lainnya');
+        const views = Math.max(0, Number(it?.views) || 0);
+        const rawPct = Number(it?.percent);
+        const pct = Number.isFinite(rawPct) ? rawPct : (views / total) * 100;
+        col.appendChild(
+          buildAnalyticsBarRow({
+            label,
+            countText: `${NUM_1_FMT.format(pct)}%`,
+            subText: NUM_INT_FMT.format(views),
+            percent: pct,
+            barClass,
+            titleText: `${label}: ${NUM_INT_FMT.format(views)} (${NUM_1_FMT.format(pct)}%)`,
+          })
+        );
+      });
+      return col;
+    };
+
+    container.appendChild(buildSubCol('Perangkat', devItems, ''));
+    container.appendChild(buildSubCol('Browser', brItems, 'analytics-bar-fill--blue'));
+  }
+
+  function renderAnalyticsTopReferers(referers) {
+    const list = $('analytics-referers-list');
+    if (!list) return;
+    list.textContent = '';
+
+    const items = Array.isArray(referers) ? referers : [];
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'analytics-list-empty';
+      empty.textContent = 'Belum ada data sumber trafik.';
+      list.appendChild(empty);
+      return;
+    }
+
+    const maxViews = Math.max(1, ...items.map((it) => Number(it?.views) || 0));
+    const frag = document.createDocumentFragment();
+    items.forEach((it) => {
+      const source = String(it?.source || '').trim() || 'Langsung (Direct)';
+      const views = Math.max(0, Number(it?.views) || 0);
+      frag.appendChild(
+        buildAnalyticsBarRow({
+          label: source,
+          countText: NUM_INT_FMT.format(views),
+          percent: (views / maxViews) * 100,
+          barClass: 'analytics-bar-fill--blue',
+          titleText: source,
+        })
+      );
+    });
+    list.appendChild(frag);
+  }
+
+  function resolveHttpStatusBadgeClass(status) {
+    const code = Number(status) || 0;
+    if (code >= 200 && code < 300) return 'badge--emerald';
+    if (code >= 300 && code < 400) return 'badge--blue';
+    if (code >= 400 && code < 500) return 'badge--amber';
+    if (code >= 500) return 'badge--red';
+    return '';
+  }
+
+  function renderAnalyticsVisitorsTable() {
+    const tbody = $('analytics-visitors-tbody');
+    if (!tbody) return;
+    tbody.textContent = '';
+
+    const all = Array.isArray(state.analytics.recentVisitors) ? state.analytics.recentVisitors : [];
+    const q = (state.analytics.filterQuery || '').trim().toLowerCase();
+
+    const visible = q
+      ? all.filter((v) => {
+          const hay = [
+            v?.ip,
+            v?.country_code,
+            v?.country_name,
+            v?.host,
+            v?.path,
+            v?.device,
+            v?.os,
+            v?.browser,
+            v?.referer,
+            v?.status,
+            v?.user_agent,
+            v?.is_bot ? 'bot crawler' : '',
+          ]
+            .map((part) => String(part ?? ''))
+            .join(' ')
+            .toLowerCase();
+          return hay.includes(q);
+        })
+      : all;
+
+    setText(
+      'analytics-visitors-count',
+      q
+        ? `${NUM_INT_FMT.format(visible.length)} / ${NUM_INT_FMT.format(all.length)} kunjungan`
+        : `${NUM_INT_FMT.format(all.length)} kunjungan`
+    );
+
+    if (visible.length === 0) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 6;
+      td.className = 'table-empty';
+      td.textContent = q
+        ? `Tidak ada pengunjung yang cocok dengan “${state.analytics.filterQuery.trim()}”.`
+        : 'Belum ada log pengunjung tercatat.';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    visible.forEach((v) => {
+      const tr = document.createElement('tr');
+
+      // 1. Waktu
+      const tdTime = document.createElement('td');
+      tdTime.setAttribute('data-label', 'Waktu');
+      tdTime.className = 'analytics-visitor-time mono';
+      tdTime.textContent = formatChartTooltipTime(v?.ts);
+      if (v?.ts) tdTime.title = formatTimestamp(v.ts);
+
+      // 2. IP & Negara
+      const tdIp = document.createElement('td');
+      tdIp.setAttribute('data-label', 'IP & Negara');
+      const ipWrap = document.createElement('div');
+      ipWrap.className = 'analytics-visitor-ip-cell';
+
+      const ipRow = document.createElement('div');
+      ipRow.className = 'analytics-visitor-ip-row';
+      const rawCc = String(v?.country_code || '').trim().toUpperCase();
+      const cc = rawCc && rawCc !== 'XX' && rawCc !== '??' ? rawCc.slice(0, 2) : '--';
+      const countryName = String(v?.country_name || '').trim() || (cc !== '--' ? cc : 'Tidak Diketahui');
+
+      const ccBadge = document.createElement('span');
+      ccBadge.className = 'analytics-cc-badge mono';
+      ccBadge.textContent = cc;
+      ccBadge.title = countryName;
+
+      const ipSpan = document.createElement('span');
+      ipSpan.className = 'analytics-visitor-ip mono';
+      ipSpan.textContent = String(v?.ip || '--');
+
+      ipRow.appendChild(ccBadge);
+      ipRow.appendChild(ipSpan);
+      ipWrap.appendChild(ipRow);
+
+      const countryEl = document.createElement('span');
+      countryEl.className = 'analytics-visitor-country';
+      countryEl.textContent = countryName;
+      ipWrap.appendChild(countryEl);
+      tdIp.appendChild(ipWrap);
+
+      // 3. Website & Halaman
+      const tdPage = document.createElement('td');
+      tdPage.setAttribute('data-label', 'Website & Halaman');
+      const pageWrap = document.createElement('div');
+      pageWrap.className = 'analytics-visitor-page';
+      const pathStr = String(v?.path || '/');
+      const hostStr = String(v?.host || '').trim();
+
+      const pathEl = document.createElement('span');
+      pathEl.className = 'analytics-visitor-path mono';
+      pathEl.textContent = pathStr;
+      pathEl.title = hostStr ? `${hostStr}${pathStr}` : pathStr;
+      pageWrap.appendChild(pathEl);
+
+      if (hostStr) {
+        const hostEl = document.createElement('span');
+        hostEl.className = 'analytics-visitor-host mono';
+        hostEl.textContent = hostStr;
+        hostEl.title = hostStr;
+        pageWrap.appendChild(hostEl);
+      }
+      tdPage.appendChild(pageWrap);
+
+      // 4. Perangkat & Browser
+      const tdAgent = document.createElement('td');
+      tdAgent.setAttribute('data-label', 'Perangkat & Browser');
+      const agentWrap = document.createElement('div');
+      agentWrap.className = 'analytics-visitor-agent';
+      const agentParts = [v?.device, v?.os, v?.browser]
+        .map((p) => String(p || '').trim())
+        .filter(Boolean);
+      const agentLabel = document.createElement('span');
+      agentLabel.textContent = agentParts.length > 0 ? agentParts.join(' · ') : '--';
+      if (v?.user_agent) agentLabel.title = String(v.user_agent);
+      agentWrap.appendChild(agentLabel);
+
+      if (v?.is_bot) {
+        const botBadge = document.createElement('span');
+        botBadge.className = 'badge badge--amber mono';
+        botBadge.textContent = 'Bot';
+        agentWrap.appendChild(botBadge);
+      }
+      tdAgent.appendChild(agentWrap);
+
+      // 5. Sumber
+      const tdRef = document.createElement('td');
+      tdRef.setAttribute('data-label', 'Sumber');
+      const refStr = String(v?.referer || '').trim() || 'Langsung (Direct)';
+      const refSpan = document.createElement('span');
+      refSpan.className = 'analytics-visitor-ref';
+      refSpan.textContent = refStr;
+      refSpan.title = refStr;
+      tdRef.appendChild(refSpan);
+
+      // 6. Status
+      const tdStatus = document.createElement('td');
+      tdStatus.setAttribute('data-label', 'Status');
+      const statusNum = Number(v?.status);
+      const stBadge = document.createElement('span');
+      const stClass = resolveHttpStatusBadgeClass(statusNum);
+      stBadge.className = `badge mono${stClass ? ` ${stClass}` : ''}`;
+      stBadge.textContent = Number.isFinite(statusNum) && statusNum > 0 ? String(statusNum) : '--';
+      tdStatus.appendChild(stBadge);
+
+      tr.appendChild(tdTime);
+      tr.appendChild(tdIp);
+      tr.appendChild(tdPage);
+      tr.appendChild(tdAgent);
+      tr.appendChild(tdRef);
+      tr.appendChild(tdStatus);
+      frag.appendChild(tr);
+    });
+
+    tbody.appendChild(frag);
+  }
+
+  function renderHostingAnalytics(data) {
+    if (!data) return;
+    state.analytics.data = data;
+    state.analytics.recentVisitors = Array.isArray(data.recent_visitors) ? data.recent_visitors : [];
+
+    const loggingEnabled = Boolean(data.logging_enabled);
+    const badge = $('analytics-logging-badge');
+    if (badge) {
+      badge.textContent = loggingEnabled ? 'Pelacakan Aktif' : 'Belum Aktif';
+      badge.className = `badge ${loggingEnabled ? 'badge--emerald' : 'badge--amber'}`;
+    }
+
+    const banner = $('analytics-enable-banner');
+    if (banner) {
+      banner.hidden = loggingEnabled;
+    }
+    if (data.log_path) {
+      setText('analytics-log-path', String(data.log_path));
+    }
+
+    syncAnalyticsHostOptions(data.hosts, data.selected_host || state.analytics.host);
+    syncAnalyticsToolbarUI();
+
+    const s = data.summary || {};
+    const pageViews = Math.max(0, Number(s.page_views) || 0);
+    const totalRequests = Math.max(0, Number(s.total_requests) || 0);
+    const uniqueVisitors = Math.max(0, Number(s.unique_visitors) || 0);
+    const botViews = Math.max(0, Number(s.bot_views) || 0);
+    const bandwidthBytes = Math.max(0, Number(s.bandwidth_bytes) || 0);
+    const errorCount = Math.max(0, Number(s.error_4xx_5xx) || 0);
+
+    setText('analytics-kpi-views', NUM_INT_FMT.format(pageViews));
+    setText('analytics-kpi-requests', `${NUM_INT_FMT.format(totalRequests)} total req`);
+    setText('analytics-kpi-unique', NUM_INT_FMT.format(uniqueVisitors));
+    setText('analytics-kpi-bots', NUM_INT_FMT.format(botViews));
+    setText('analytics-kpi-bw', formatBytes(bandwidthBytes));
+
+    const errEl = $('analytics-kpi-errors');
+    if (errEl) {
+      errEl.textContent = `${NUM_INT_FMT.format(errorCount)} error 4xx/5xx`;
+      errEl.className = `analytics-kpi-meta mono${
+        errorCount >= 20 ? ' analytics-kpi-meta--danger' : errorCount > 0 ? ' analytics-kpi-meta--warn' : ''
+      }`;
+    }
+
+    renderAnalyticsChart(data);
+    renderAnalyticsTopPages(data.top_pages);
+    renderAnalyticsTopCountries(data.top_countries);
+    renderAnalyticsDevicesAndBrowsers(data.top_devices, data.top_browsers);
+    renderAnalyticsTopReferers(data.top_referers);
+    renderAnalyticsVisitorsTable();
+  }
+
+  async function fetchHostingAnalytics(silent = true) {
+    if (state.authRequired && !state.authenticated) return;
+    const seq = ++state.analytics.reqSeq;
+    syncAnalyticsToolbarUI();
+
+    const params = new URLSearchParams({
+      range: state.analytics.range || '7d',
+      host: state.analytics.host || 'all',
+      include_bots: state.analytics.includeBots ? '1' : '0',
+    });
+
+    try {
+      const data = await apiRequest(`/api/hosting/analytics?${params.toString()}`);
+      if (seq !== state.analytics.reqSeq) return;
+      renderHostingAnalytics(data);
+    } catch (err) {
+      if (seq !== state.analytics.reqSeq) return;
+      if (!silent && (!state.authRequired || state.authenticated)) {
+        showToast(err.message || 'Gagal memuat statistik pengunjung.', 'error');
+      }
+    }
+  }
+
+  async function handleEnableAnalytics() {
+    const btn = $('btn-enable-analytics');
+    const origText = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Mengaktifkan…';
+    }
+
+    try {
+      const res = await apiRequest('/api/hosting/analytics/enable', {
+        method: 'POST',
+      });
+      const ok = res?.ok !== false;
+      showToast(
+        ok
+          ? 'Pelacakan pengunjung berhasil diaktifkan & Caddy di-reload.'
+          : (res?.output || 'Pelacakan diaktifkan dengan peringatan.'),
+        ok ? 'success' : 'warning'
+      );
+      await Promise.all([
+        fetchHostingStatus(false),
+        fetchHostingAnalytics(false),
+      ]);
+    } catch (err) {
+      showToast(err.message || 'Gagal mengaktifkan pelacakan pengunjung.', 'error');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    }
+  }
+
+  function confirmClearAnalytics() {
+    openGenericConfirmModal({
+      title: 'Reset Log Analitik Pengunjung',
+      lead: 'Apakah Anda yakin ingin mengosongkan seluruh data log kunjungan website?',
+      note: 'Seluruh statistik kunjungan, halaman terpopuler, negara, dan daftar pengunjung terbaru akan dihapus permanen.',
+      confirmText: 'Ya, Reset Log',
+      danger: true,
+      onConfirm: async () => {
+        const res = await apiRequest('/api/hosting/analytics/clear', {
+          method: 'POST',
+          body: { confirm: true },
+        });
+        showToast(res?.message || 'Log analitik pengunjung berhasil direset.', 'success');
+        await fetchHostingAnalytics(false);
+      },
+    });
   }
 
   /* ------------------------------------------------------------------------
@@ -5996,6 +7075,7 @@
         fetchProcesses();
       } else if (state.activeView === 'hosting') {
         fetchHostingStatus(false);
+        fetchHostingAnalytics(true);
       } else if (state.activeView === 'files') {
         fetchFiles(state.files.currentPath, false);
       } else if (state.activeView === 'terminal') {
@@ -6064,15 +7144,43 @@
     $('btn-htop-sort-cpu')?.addEventListener('click', () => setHtopSort('cpu'));
     $('btn-refresh-processes')?.addEventListener('click', () => fetchProcesses());
 
-    // Hosting, Tunnel & 1-Click Static Site Deploy Wizard
+    // Hosting, Tunnel, Website Visitor Analytics & 1-Click Static Site Deploy Wizard
     $('btn-hosting-deploy-site')?.addEventListener('click', openSiteDeployModal);
-    $('btn-refresh-hosting')?.addEventListener('click', () => fetchHostingStatus(true));
+    $('btn-refresh-hosting')?.addEventListener('click', () => {
+      fetchHostingStatus(true);
+      fetchHostingAnalytics(true);
+    });
     $('btn-hosting-toggle')?.addEventListener('click', handleToggleHosting);
     $('btn-hosting-reload')?.addEventListener('click', handleReloadCaddy);
     $('btn-save-caddyfile')?.addEventListener('click', handleSaveCaddyfile);
     $('btn-reset-caddyfile')?.addEventListener('click', handleResetCaddyfile);
     $('input-caddyfile')?.addEventListener('input', () => {
       state.caddyfileDirty = true;
+    });
+
+    // Website Visitor Analytics controls (#panel-hosting-analytics)
+    $('select-analytics-host')?.addEventListener('change', (e) => {
+      state.analytics.host = e.currentTarget.value || 'all';
+      fetchHostingAnalytics(false);
+    });
+    ['24h', '7d', '30d'].forEach((r) => {
+      $(`btn-analytics-${r}`)?.addEventListener('click', () => {
+        state.analytics.range = r;
+        syncAnalyticsToolbarUI();
+        fetchHostingAnalytics(false);
+      });
+    });
+    $('btn-analytics-bots')?.addEventListener('click', () => {
+      state.analytics.includeBots = !state.analytics.includeBots;
+      syncAnalyticsToolbarUI();
+      fetchHostingAnalytics(false);
+    });
+    $('btn-refresh-analytics')?.addEventListener('click', () => fetchHostingAnalytics(false));
+    $('btn-clear-analytics')?.addEventListener('click', confirmClearAnalytics);
+    $('btn-enable-analytics')?.addEventListener('click', handleEnableAnalytics);
+    $('input-analytics-visitor-filter')?.addEventListener('input', (e) => {
+      state.analytics.filterQuery = e.currentTarget.value || '';
+      renderAnalyticsVisitorsTable();
     });
 
     $('form-site-deploy')?.addEventListener('submit', handleSiteDeploySubmit);
