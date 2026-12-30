@@ -1,0 +1,47 @@
+# ==============================================================================
+# Orca Remote Server (Headless Daemon) — Ubuntu 24.04 ARM64 di POCO F4
+# ==============================================================================
+# Disarankan dipasang otomatis lewat:
+#   bash ~/poco-f4-homeserver/ubuntu/scripts/setup-orca-remote.sh --domain orca-xxxx.domainanda.com
+#
+# Skrip setup akan:
+#   - Mendeteksi path biner 'orca-ide' yang terverifikasi (bukan /usr/bin/orca GNOME)
+#   - Membuat /home/server/.config/orca-server.env dengan izin chmod 600
+#   - Memasang unit ini ke /etc/systemd/system/orca-server.service dengan path absolut ExecStart
+#
+# CATATAN PENTING:
+# - JANGAN setel ORCA_USER_DATA_PATH kustom agar daemon systemd dan perintah CLI
+#   interaktif (orca-ide pair / pair devices / pair revoke) otomatis berbagi
+#   direktori bawaan ~/.config/orca.
+# - KillMode=process WAJIB dipertahankan agar restart daemon tidak membunuh sesi
+#   terminal PTY atau agen yang sedang berjalan di latar belakang.
+# - Flag --no-pairing mencegah token bearer orca://pair?... tercatat di journald.
+# - Flag --refuse-public menolak koneksi TCP langsung dari IP publik sambil tetap
+#   menerima loopback (127.0.0.1) dan bridge privat Docker (172.16.0.0/12).
+
+[Unit]
+Description=Orca Remote Server (Headless Workspace & Agent Daemon)
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+StartLimitIntervalSec=900
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=server
+Group=server
+WorkingDirectory=/home/server
+Environment="HOME=/home/server"
+Environment="PATH=/home/server/.local/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="ORCA_PORT=6768"
+Environment="ORCA_BIND_HOST=172.17.0.1"
+EnvironmentFile=/home/server/.config/orca-server.env
+ExecStart=/usr/local/bin/orca-ide serve --supervise --no-pairing --port ${ORCA_PORT} --bind ${ORCA_BIND_HOST} --pairing-address ${ORCA_PAIRING_ADDRESS} --refuse-public
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=90
+KillMode=process
+TasksMax=infinity
+
+[Install]
+WantedBy=multi-user.target

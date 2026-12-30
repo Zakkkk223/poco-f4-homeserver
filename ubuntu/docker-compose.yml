@@ -69,6 +69,8 @@ services:
       - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
     depends_on:
       - caddy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - public-edge
 

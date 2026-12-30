@@ -66,3 +66,28 @@
 # 	encode zstd gzip
 # 	reverse_proxy host.docker.internal:4000
 # }
+
+# 5. Contoh Reverse Proxy untuk Orca Remote Server (Mode A — Tanpa Tailscale)
+#    Prasyarat:
+#      - Jalankan: bash ~/poco-f4-homeserver/ubuntu/scripts/setup-orca-remote.sh --domain orca-7k9x.domainanda.com
+#      - Di Cloudflare Tunnel -> Public Hostname: orca-7k9x.domainanda.com -> Service: HTTP -> caddy:80
+#      - Aktifkan WebSockets di Cloudflare Network, pasang WAF (Geo/Country & Rate Limit),
+#        matikan Bot Fight Mode / JS Challenge untuk hostname ini, dan JANGAN pasang Cloudflare
+#        Access web login interaktif di Mode A (Orca dial langsung wss:// dengan NaCl E2EE;
+#        untuk Cloudflare Access OTP/SSO gunakan Mode B di docs/setup_orca_remote.md).
+#      - JANGAN tambahkan `encode zstd gzip` agar stream WebSocket & terminal PTY tidak ter-buffer.
+#      - Port 6768 bebas konflik dengan FORBIDDEN_CADDY_PORTS di POCO Panel.
+# http://orca-7k9x.domainanda.com {
+# 	reverse_proxy host.docker.internal:6768 {
+# 		flush_interval -1
+# 		transport http {
+# 			dial_timeout 10s
+# 			keepalive 60s
+# 		}
+# 	}
+#
+# 	header {
+# 		X-Content-Type-Options "nosniff"
+# 		Referrer-Policy "no-referrer"
+# 	}
+# }

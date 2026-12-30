@@ -11,6 +11,7 @@ Kumpulan skrip otomatisasi, konfigurasi Docker, panduan lengkap, dan aplikasi ko
   - **Profile `homelab` (Layanan Harian):** **`AdGuard Home`** (DNS Ad-Blocker rumah), **`Vaultwarden`** (Password Manager Rust), & **`Stirling PDF`** (Suite olah PDF privat)
 - **Hermes Agent (`hermes-gateway`)** + **`Hermes WebUI`** (antarmuka web 3-panel ala Antigravity dengan riwayat percakapan yang bisa diklik kembali)
 - **POCO Panel v2.1** (`panel/`) — Web Control Panel ringan berbasis **Rust (`Axum`) single binary (~6–12 MB RAM)** dengan frontend PWA tertanam langsung: **Grafik Historis 24 Jam (SVG)**, **Tab Berkas (File Manager bawaan tanpa container Docker FileBrowser terpisah)**, **Web Terminal Interaktif (WebSocket PTY)**, **Tab Hosting (Editor `Caddyfile` & Cloudflare Tunnel)**, **Auto-Update Binary dari GitHub**, Quick Launch Hub lengkap, dan GitHub Actions CI (`aarch64` & `x86_64`)
+- **Orca Remote Server (Tanpa Tailscale)** — Akses workspace & agen **Orca** dari mana saja (4G/5G / beda jaringan) melalui **Cloudflare Tunnel + Caddy (`wss://` + NaCl E2EE)** atau **Cloudflare Access Zero Trust (`cloudflared access tcp`)** tanpa port forwarding router
 - **Tailscale Serve HTTPS** — Akses aman seluruh layanan dari luar jaringan Wi-Fi (4G/5G) tanpa beli domain dan tanpa port forwarding router
 
 ---
@@ -27,7 +28,8 @@ poco-f4-homeserver/
 │   ├── flashing_poco_f4_munch.md       # Panduan step-by-step flashing LineageOS 23.2 Vanilla + Ki-Kernel
 │   ├── setup_server_poco_f4.md         # Panduan lengkap setup Ubuntu, Docker, 9Router, Hermes, POCO Panel, & Tailscale
 │   ├── ai_ecosystem_guide.md           # Panduan AI Ecosystem: n8n + 9Router, Obsidian Second Brain, & Voice-to-Agent
-│   └── homelab_services_guide.md       # Panduan Homelab: AdGuard Home, Vaultwarden, Stirling PDF, & estimasi RAM 8GB
+│   ├── homelab_services_guide.md       # Panduan Homelab: AdGuard Home, Vaultwarden, Stirling PDF, & estimasi RAM 8GB
+│   └── setup_orca_remote.md            # Panduan akses Orca Remote Server dari mana saja tanpa Tailscale (Cloudflare Tunnel)
 ├── panel/                              # POCO Panel v2.1 — Web Control Center (Rust / Axum Single Binary + Embedded PWA)
 │   ├── Cargo.toml
 │   ├── .cargo/config.toml              # Konfigurasi linker cross-compile aarch64-unknown-linux-gnu
@@ -44,6 +46,7 @@ poco-f4-homeserver/
     ├── caddy/Caddyfile                 # Konfigurasi reverse proxy & static hosting Caddy
     ├── sites/default/index.html        # Halaman uji default untuk Caddy + Cloudflare Tunnel
     ├── hermes-webui.service            # Unit systemd Hermes WebUI
+    ├── orca-server.service             # Unit systemd Orca Remote Server (headless, --no-pairing, --refuse-public)
     ├── n8n-workflows/
     │   ├── morning-briefing-9router.json   # Workflow n8n: Briefing pagi 07:00 WIB via 9Router -> Telegram
     │   └── website-health-alert.json       # Workflow n8n: Monitor HTTP tiap 15 menit -> Alert Telegram
@@ -52,6 +55,7 @@ poco-f4-homeserver/
         ├── backup-homeserver.sh        # Cron backup harian ~/.hermes, 9Router, Vaultwarden, n8n, & AdGuard (+ rclone)
         ├── docker-maintenance.sh       # Cron prune mingguan Docker
         ├── obsidian-sync.sh            # Cron sinkronisasi Git dua arah aman untuk Obsidian vault ~/second-brain
+        ├── setup-orca-remote.sh        # Setup idempoten Orca Remote Server tanpa Tailscale (Cloudflare Tunnel / Zero Trust)
         └── voice-transcribe.sh         # Helper Groq/OpenAI Whisper voice-to-text untuk Hermes Agent
 ```
 
@@ -102,3 +106,8 @@ poco-f4-homeserver/
    | `:3443` | **AdGuard Home** (DNS Ad-Blocker) | `127.0.0.1:3080` | Docker `--profile homelab` |
    | `:8243` | **Vaultwarden** (Password Manager) | `127.0.0.1:8222` | Docker `--profile homelab` |
    | `:8043` | **Stirling PDF** (Alat Olah PDF Privat) | `127.0.0.1:8082` | Docker `--profile homelab` |
+6. **Akses Orca Remote Server dari Mana Saja (Tanpa Tailscale):** Ikuti [docs/setup_orca_remote.md](docs/setup_orca_remote.md) dan jalankan:
+   ```bash
+   cd ~/poco-f4-homeserver
+   bash ubuntu/scripts/setup-orca-remote.sh --domain orca-7k9x.domainanda.com
+   ```
