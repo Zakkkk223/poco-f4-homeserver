@@ -1440,6 +1440,10 @@ async fn api_post_links(Json(payload): Json<LinksRequest>) -> Response {
             adguard: updated.adguard,
             vaultwarden: updated.vaultwarden,
             stirling_pdf: updated.stirling_pdf,
+            poco_panel: updated.poco_panel,
+            public_site: updated.public_site,
+            orca_server: updated.orca_server,
+            custom_links: updated.custom_links,
         })
         .into_response(),
         Err(e) => driver_error_to_response(e),

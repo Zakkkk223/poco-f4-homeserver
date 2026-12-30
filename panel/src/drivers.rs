@@ -17,17 +17,18 @@ use crate::models::{
     extract_cron_script_name, is_allowed_action, is_allowed_compose_service,
     is_allowed_log_source, is_allowed_service_action, is_allowed_systemd_unit,
     upsert_caddyfile_site_block, validate_backup_filename, validate_caddyfile_content,
-    validate_cron_command, validate_cron_schedule, validate_docker_name, validate_http_url,
-    validate_site_hostname, validate_site_slug, validate_tailnet_host, ActionResponse,
-    ArchiveEntryInfo, BackupEntry, BackupInspectResponse, BackupsResponse, BatteryInfo,
-    ContainerStatInfo, CronDeleteResponse, CronJob, CronListResponse, CronMutateResponse,
-    CronRunResponse, DiskInfo, DockerContainerInfo, DockerPruneResponse, DockerUpdateResponse,
-    HostingActionResponse, HostingAnalyticsClearResponse, HostingAnalyticsEnableResponse,
-    HostingAnalyticsResponse, HostingContainerStatus, HostingSiteInfo, HostingStatusResponse,
-    HostingToggleResponse, LinksConfig, LinksRequest, LogsResponse, NetworkInfo, NetworkPortInfo,
-    NetworkPortsResponse, OverviewResponse, PowerConfigRequest, PowerConfigResponse, ProcessInfo,
-    ProcessesResponse, RamInfo, ServicesResponse, StaticSiteDeployResponse, SystemdServiceInfo,
-    UpdateApplyResponse, UpdateCheckResponse, ZramInfo, APP_VERSION, SYSTEMD_UNITS,
+    validate_cron_command, validate_cron_schedule, validate_custom_links, validate_docker_name,
+    validate_http_url, validate_site_hostname, validate_site_slug, validate_tailnet_host,
+    ActionResponse, ArchiveEntryInfo, BackupEntry, BackupInspectResponse, BackupsResponse,
+    BatteryInfo, ContainerStatInfo, CronDeleteResponse, CronJob, CronListResponse,
+    CronMutateResponse, CronRunResponse, CustomLink, DiskInfo, DockerContainerInfo,
+    DockerPruneResponse, DockerUpdateResponse, HostingActionResponse,
+    HostingAnalyticsClearResponse, HostingAnalyticsEnableResponse, HostingAnalyticsResponse,
+    HostingContainerStatus, HostingSiteInfo, HostingStatusResponse, HostingToggleResponse,
+    LinksConfig, LinksRequest, LogsResponse, NetworkInfo, NetworkPortInfo, NetworkPortsResponse,
+    OverviewResponse, PowerConfigRequest, PowerConfigResponse, ProcessInfo, ProcessesResponse,
+    RamInfo, ServicesResponse, StaticSiteDeployResponse, SystemdServiceInfo, UpdateApplyResponse,
+    UpdateCheckResponse, ZramInfo, APP_VERSION, SYSTEMD_UNITS,
 };
 
 #[derive(Debug)]
@@ -312,6 +313,34 @@ pub fn load_links() -> LinksConfig {
                     cfg.stirling_pdf = s.trim().to_string();
                 }
             }
+            if let Some(s) = v.get("poco_panel").and_then(|x| x.as_str()) {
+                if validate_http_url(s, "poco_panel").is_ok() {
+                    cfg.poco_panel = s.trim().to_string();
+                }
+            }
+            if let Some(s) = v.get("public_site").and_then(|x| x.as_str()) {
+                if validate_http_url(s, "public_site").is_ok() {
+                    cfg.public_site = s.trim().to_string();
+                }
+            }
+            if let Some(s) = v.get("orca_server").and_then(|x| x.as_str()) {
+                if validate_http_url(s, "orca_server").is_ok() {
+                    cfg.orca_server = s.trim().to_string();
+                }
+            }
+            if let Some(arr) = v.get("custom_links").and_then(|x| x.as_array()) {
+                let mut valid = Vec::new();
+                for item in arr.iter().take(24) {
+                    if let Ok(parsed) = serde_json::from_value::<CustomLink>(item.clone()) {
+                        if let Ok(mut one) = validate_custom_links(&[parsed]) {
+                            if let Some(clean) = one.pop() {
+                                valid.push(clean);
+                            }
+                        }
+                    }
+                }
+                cfg.custom_links = valid;
+            }
         }
     }
     cfg
@@ -363,6 +392,28 @@ pub fn save_links(req: &LinksRequest) -> Result<LinksConfig, DriverError> {
             cfg.stirling_pdf =
                 validate_http_url(u, "stirling_pdf").map_err(DriverError::Validation)?;
         }
+    }
+    if let Some(ref u) = req.poco_panel {
+        if !u.trim().is_empty() {
+            cfg.poco_panel =
+                validate_http_url(u, "poco_panel").map_err(DriverError::Validation)?;
+        }
+    }
+    if let Some(ref u) = req.public_site {
+        if !u.trim().is_empty() {
+            cfg.public_site =
+                validate_http_url(u, "public_site").map_err(DriverError::Validation)?;
+        }
+    }
+    if let Some(ref u) = req.orca_server {
+        if !u.trim().is_empty() {
+            cfg.orca_server =
+                validate_http_url(u, "orca_server").map_err(DriverError::Validation)?;
+        }
+    }
+    if let Some(ref custom) = req.custom_links {
+        cfg.custom_links =
+            validate_custom_links(custom).map_err(DriverError::Validation)?;
     }
 
     fs::create_dir_all(config_dir())
@@ -637,6 +688,7 @@ pub fn map_known_port(port: u16) -> &'static str {
         3001 => "Uptime Kuma",
         3080 => "AdGuard Home Web",
         5678 => "n8n Automation",
+        6768 => "Orca Remote Server",
         7777 => "POCO Panel",
         8080 => "Caddy HTTP",
         8082 => "Stirling PDF",

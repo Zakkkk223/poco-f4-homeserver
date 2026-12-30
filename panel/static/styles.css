@@ -1326,6 +1326,20 @@ a {
   border-bottom: none;
 }
 
+.endpoints-list > .endpoint-row:last-of-type {
+  border-bottom: none;
+}
+
+.custom-links-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px dashed var(--border-divider);
+}
+
+.custom-links-list:empty {
+  display: none;
+}
+
 .endpoint-row:hover {
   background-color: var(--bg-elevated);
 }
@@ -1363,6 +1377,44 @@ a {
 
 .links-editor {
   background-color: var(--bg-subtle-band);
+}
+
+.custom-links-editor {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-divider);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.custom-links-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.custom-links-editor-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.custom-link-editor-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(180px, 1.8fr) 92px auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.custom-link-remove {
+  color: var(--accent-red);
+}
+
+.custom-link-remove:hover {
+  border-color: var(--accent-red-border);
+  background-color: var(--accent-red-soft);
 }
 
 /* ==========================================================================
@@ -3513,6 +3565,14 @@ a {
 
   .form-field--span2 {
     grid-column: auto;
+  }
+
+  .custom-link-editor-row {
+    grid-template-columns: minmax(0, 1fr) 88px auto;
+  }
+
+  .custom-link-editor-row .custom-link-name {
+    grid-column: 1 / -1;
   }
 
   .control-row {

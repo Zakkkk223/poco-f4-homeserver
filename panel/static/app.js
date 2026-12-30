@@ -79,6 +79,9 @@
     { key: 'adguard', label: 'URL AdGuard Home', anchorId: 'link-adguard', displayId: 'url-display-adguard', inputId: 'input-url-adguard', portSuffix: ':3443' },
     { key: 'vaultwarden', label: 'URL Vaultwarden', anchorId: 'link-vaultwarden', displayId: 'url-display-vaultwarden', inputId: 'input-url-vaultwarden', portSuffix: ':8243' },
     { key: 'stirling_pdf', label: 'URL Stirling PDF', anchorId: 'link-stirling-pdf', displayId: 'url-display-stirling-pdf', inputId: 'input-url-stirling-pdf', portSuffix: ':8043' },
+    { key: 'poco_panel', label: 'URL POCO Panel', anchorId: 'link-poco-panel', displayId: 'url-display-poco-panel', inputId: 'input-url-poco-panel', portSuffix: ':7443' },
+    { key: 'public_site', label: 'URL Website Publik', anchorId: 'link-public-site', displayId: 'url-display-public-site', inputId: 'input-url-public-site', portSuffix: ':8080' },
+    { key: 'orca_server', label: 'URL Orca Remote', anchorId: 'link-orca-server', displayId: 'url-display-orca-server', inputId: 'input-url-orca-server', portSuffix: ':6768' },
   ];
 
   const PROFILE_LABELS = {
@@ -998,6 +1001,122 @@
     }
   }
 
+  function renderCustomLinksDirectory(customLinks) {
+    const container = $('custom-links-list');
+    if (!container) return;
+    container.textContent = '';
+
+    const items = Array.isArray(customLinks) ? customLinks : [];
+    items.forEach((item) => {
+      const name = String(item?.name || '').trim();
+      const rawUrl = String(item?.url || '').trim();
+      const validUrl = safeHttpUrl(rawUrl);
+      if (!name || !validUrl) return;
+
+      const port = String(item?.port || '').trim() || 'HTTPS';
+      const anchor = document.createElement('a');
+      anchor.className = 'endpoint-row';
+      anchor.href = validUrl;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      anchor.dataset.configured = 'true';
+
+      const info = document.createElement('div');
+      info.className = 'endpoint-info';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'endpoint-name';
+      nameEl.setAttribute('translate', 'no');
+      nameEl.textContent = name;
+
+      const urlEl = document.createElement('span');
+      urlEl.className = 'endpoint-url mono';
+      urlEl.setAttribute('translate', 'no');
+      urlEl.textContent = rawUrl;
+
+      info.append(nameEl, urlEl);
+
+      const portEl = document.createElement('span');
+      portEl.className = 'endpoint-port mono';
+      portEl.setAttribute('translate', 'no');
+      portEl.textContent = port;
+
+      anchor.append(info, portEl);
+      container.appendChild(anchor);
+    });
+  }
+
+  function syncCustomLinksEditorEmpty() {
+    const rowsEl = $('custom-links-editor-rows');
+    const emptyEl = $('custom-links-editor-empty');
+    if (!rowsEl || !emptyEl) return;
+    emptyEl.hidden = rowsEl.children.length > 0;
+  }
+
+  function appendCustomLinkEditorRow(item = { name: '', url: '', port: '' }, shouldFocus = false) {
+    const rowsEl = $('custom-links-editor-rows');
+    if (!rowsEl) return null;
+    if (rowsEl.children.length >= 24) {
+      showToast('Maksimal 24 subdomain/tautan tambahan.', 'warning');
+      return null;
+    }
+
+    const row = document.createElement('div');
+    row.className = 'custom-link-editor-row';
+
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.className = 'form-input custom-link-name';
+    nameInput.placeholder = 'Nama layanan (cth: Website www)';
+    nameInput.maxLength = 64;
+    nameInput.autocomplete = 'off';
+    nameInput.value = String(item?.name || '');
+    nameInput.setAttribute('aria-label', 'Nama layanan tambahan');
+
+    const urlInput = document.createElement('input');
+    urlInput.type = 'url';
+    urlInput.className = 'form-input mono custom-link-url';
+    urlInput.placeholder = 'https://sub.domain-anda.my.id';
+    urlInput.autocomplete = 'off';
+    urlInput.spellcheck = false;
+    urlInput.value = String(item?.url || '');
+    urlInput.setAttribute('aria-label', 'URL layanan tambahan');
+
+    const portInput = document.createElement('input');
+    portInput.type = 'text';
+    portInput.className = 'form-input mono custom-link-port';
+    portInput.placeholder = ':8080';
+    portInput.maxLength = 16;
+    portInput.autocomplete = 'off';
+    portInput.spellcheck = false;
+    portInput.value = String(item?.port || '');
+    portInput.setAttribute('aria-label', 'Port atau label layanan tambahan');
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'btn btn--xs btn--ghost custom-link-remove';
+    removeBtn.textContent = 'Hapus';
+    removeBtn.addEventListener('click', () => {
+      row.remove();
+      syncCustomLinksEditorEmpty();
+    });
+
+    row.append(nameInput, urlInput, portInput, removeBtn);
+    rowsEl.appendChild(row);
+    syncCustomLinksEditorEmpty();
+    if (shouldFocus) nameInput.focus();
+    return row;
+  }
+
+  function renderCustomLinksEditor(customLinks) {
+    const rowsEl = $('custom-links-editor-rows');
+    if (!rowsEl) return;
+    rowsEl.textContent = '';
+    const items = Array.isArray(customLinks) ? customLinks : [];
+    items.forEach((item) => appendCustomLinkEditorRow(item, false));
+    syncCustomLinksEditorEmpty();
+  }
+
   function renderQuickLinks(links) {
     if (!links) return;
 
@@ -1018,9 +1137,12 @@
       }
     });
 
+    renderCustomLinksDirectory(links.custom_links);
+
     if (!state.linksEditorOpen) {
       const hostInp = $('input-tailnet-host');
       if (hostInp) hostInp.value = links.tailnet_host || '';
+      renderCustomLinksEditor(links.custom_links);
     }
   }
 
@@ -1912,6 +2034,7 @@
         const inp = $(inputId);
         if (inp) inp.value = l[key] || '';
       });
+      renderCustomLinksEditor(l.custom_links);
     }
   }
 
@@ -1952,7 +2075,38 @@
       }
     }
 
-    if (Object.keys(payload).length === 0) {
+    const customRows = Array.from($('custom-links-editor-rows')?.children || []);
+    const customLinks = [];
+    for (let i = 0; i < customRows.length; i += 1) {
+      const row = customRows[i];
+      const nameEl = row.querySelector('.custom-link-name');
+      const urlEl = row.querySelector('.custom-link-url');
+      const portEl = row.querySelector('.custom-link-port');
+      const name = (nameEl?.value || '').trim();
+      const url = (urlEl?.value || '').trim();
+      const port = (portEl?.value || '').trim();
+
+      if (!name && !url && !port) continue;
+      if (!name) {
+        showFormError(errEl, `Nama tautan tambahan #${i + 1} wajib diisi.`);
+        nameEl?.focus();
+        return;
+      }
+      if (!url || !safeHttpUrl(url)) {
+        showFormError(errEl, `URL "${name}" harus diawali http:// atau https://.`);
+        urlEl?.focus();
+        return;
+      }
+      if (/\s/.test(port) || port.length > 16) {
+        showFormError(errEl, `Label port "${name}" maksimal 16 karakter tanpa spasi.`);
+        portEl?.focus();
+        return;
+      }
+      customLinks.push({ name, url, port });
+    }
+    payload.custom_links = customLinks;
+
+    if (Object.keys(payload).length === 1 && customLinks.length === 0) {
       showFormError(errEl, 'Isi minimal satu kolom Host Tailnet atau URL layanan.');
       $('input-tailnet-host')?.focus();
       return;
@@ -7112,6 +7266,7 @@
     $('btn-toggle-links-editor')?.addEventListener('click', () => toggleLinksEditor());
     $('btn-cancel-links')?.addEventListener('click', () => toggleLinksEditor(false));
     $('btn-autofill-tailnet')?.addEventListener('click', handleAutofillTailnet);
+    $('btn-add-custom-link')?.addEventListener('click', () => appendCustomLinkEditorRow({}, true));
     $('form-links')?.addEventListener('submit', handleSaveLinks);
 
     // Power & Kernel controls

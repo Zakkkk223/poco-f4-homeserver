@@ -709,16 +709,25 @@ async fn test_v2_log_sources_and_homelab_links() {
         );
     }
 
-    // Overview & /api/links expose all 4 new homelab/AI link fields
+    // Overview & /api/links expose all homelab/AI/subdomain link fields
     let (st, _, body) = send_req(&app, Method::GET, "/api/overview", None, &[]).await;
     assert_eq!(st, StatusCode::OK);
     let links = &parse_json(&body)["links"];
-    for key in ["n8n", "adguard", "vaultwarden", "stirling_pdf"] {
+    for key in [
+        "n8n",
+        "adguard",
+        "vaultwarden",
+        "stirling_pdf",
+        "poco_panel",
+        "public_site",
+        "orca_server",
+    ] {
         assert!(
             links[key].as_str().unwrap().starts_with("https://"),
             "missing default link for {key}"
         );
     }
+    assert!(links["custom_links"].is_array());
 
     // Saving new link fields persists & rejects javascript: URLs
     let (st, _, _) = send_req(
@@ -726,6 +735,19 @@ async fn test_v2_log_sources_and_homelab_links() {
         Method::POST,
         "/api/links",
         Some(json!({ "vaultwarden": "javascript:alert(1)" })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Custom links reject invalid scheme or empty name
+    let (st, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/links",
+        Some(json!({
+            "custom_links": [{ "name": "Bad", "url": "javascript:alert(1)", "port": ":443" }]
+        })),
         &[],
     )
     .await;
@@ -740,7 +762,13 @@ async fn test_v2_log_sources_and_homelab_links() {
             "n8n": "https://poco-f4.ts.net:5443",
             "adguard": "https://poco-f4.ts.net:3443",
             "vaultwarden": "https://poco-f4.ts.net:8243",
-            "stirling_pdf": "https://poco-f4.ts.net:8043"
+            "stirling_pdf": "https://poco-f4.ts.net:8043",
+            "poco_panel": "https://panel.example.test",
+            "public_site": "https://example.test",
+            "orca_server": "https://orca.example.test",
+            "custom_links": [
+                { "name": "Website www", "url": "https://www.example.test", "port": ":8080" }
+            ]
         })),
         &[],
     )
@@ -752,11 +780,19 @@ async fn test_v2_log_sources_and_homelab_links() {
     assert_eq!(saved["adguard"], "https://poco-f4.ts.net:3443");
     assert_eq!(saved["vaultwarden"], "https://poco-f4.ts.net:8243");
     assert_eq!(saved["stirling_pdf"], "https://poco-f4.ts.net:8043");
+    assert_eq!(saved["poco_panel"], "https://panel.example.test");
+    assert_eq!(saved["public_site"], "https://example.test");
+    assert_eq!(saved["orca_server"], "https://orca.example.test");
+    assert_eq!(saved["custom_links"][0]["name"], "Website www");
+    assert_eq!(saved["custom_links"][0]["url"], "https://www.example.test");
+    assert_eq!(saved["custom_links"][0]["port"], ":8080");
 
     let (st, _, body) = send_req(&app, Method::GET, "/api/links", None, &[]).await;
     assert_eq!(st, StatusCode::OK);
     let reloaded = parse_json(&body);
     assert_eq!(reloaded["stirling_pdf"], "https://poco-f4.ts.net:8043");
+    assert_eq!(reloaded["orca_server"], "https://orca.example.test");
+    assert_eq!(reloaded["custom_links"][0]["url"], "https://www.example.test");
 }
 
 // ---------------------------------------------------------------------------

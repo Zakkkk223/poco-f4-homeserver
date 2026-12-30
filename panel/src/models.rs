@@ -177,6 +177,36 @@ pub fn validate_tailnet_host(raw: &str) -> Result<String, String> {
     Ok(cleaned.to_string())
 }
 
+pub fn validate_custom_links(raw: &[CustomLink]) -> Result<Vec<CustomLink>, String> {
+    if raw.len() > 24 {
+        return Err("Maksimal 24 subdomain/tautan tambahan diperbolehkan.".to_string());
+    }
+    let mut cleaned = Vec::with_capacity(raw.len());
+    for (idx, item) in raw.iter().enumerate() {
+        let name = item.name.trim();
+        if name.is_empty() || name.len() > 64 || name.chars().any(|c| (c as u32) < 32) {
+            return Err(format!(
+                "Nama tautan tambahan #{} tidak valid (1-64 karakter).",
+                idx + 1
+            ));
+        }
+        let url = validate_http_url(&item.url, &format!("custom_links[{}].url", idx + 1))?;
+        let port = item.port.trim();
+        if port.len() > 16 || port.chars().any(|c| c.is_whitespace() || (c as u32) < 32) {
+            return Err(format!(
+                "Label port pada tautan tambahan #{} tidak valid (maks 16 karakter tanpa spasi).",
+                idx + 1
+            ));
+        }
+        cleaned.push(CustomLink {
+            name: name.to_string(),
+            url,
+            port: port.to_string(),
+        });
+    }
+    Ok(cleaned)
+}
+
 fn strip_caddy_comment(line: &str) -> &str {
     let bytes = line.as_bytes();
     let mut in_single = false;
@@ -736,6 +766,14 @@ pub struct ActionRequest {
     pub confirm: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomLink {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub port: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct LinksRequest {
     #[serde(default)]
@@ -754,6 +792,14 @@ pub struct LinksRequest {
     pub vaultwarden: Option<String>,
     #[serde(default)]
     pub stirling_pdf: Option<String>,
+    #[serde(default)]
+    pub poco_panel: Option<String>,
+    #[serde(default)]
+    pub public_site: Option<String>,
+    #[serde(default)]
+    pub orca_server: Option<String>,
+    #[serde(default)]
+    pub custom_links: Option<Vec<CustomLink>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1011,6 +1057,18 @@ fn default_stirling_pdf_url() -> String {
     "https://poco-server.tailnet.ts.net:8043".to_string()
 }
 
+fn default_poco_panel_url() -> String {
+    "https://poco-server.tailnet.ts.net:7443".to_string()
+}
+
+fn default_public_site_url() -> String {
+    "https://poco-server.tailnet.ts.net:8080".to_string()
+}
+
+fn default_orca_server_url() -> String {
+    "https://poco-server.tailnet.ts.net:6768".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinksConfig {
     pub tailnet_host: String,
@@ -1025,6 +1083,14 @@ pub struct LinksConfig {
     pub vaultwarden: String,
     #[serde(default = "default_stirling_pdf_url")]
     pub stirling_pdf: String,
+    #[serde(default = "default_poco_panel_url")]
+    pub poco_panel: String,
+    #[serde(default = "default_public_site_url")]
+    pub public_site: String,
+    #[serde(default = "default_orca_server_url")]
+    pub orca_server: String,
+    #[serde(default)]
+    pub custom_links: Vec<CustomLink>,
 }
 
 impl Default for LinksConfig {
@@ -1038,6 +1104,10 @@ impl Default for LinksConfig {
             adguard: default_adguard_url(),
             vaultwarden: default_vaultwarden_url(),
             stirling_pdf: default_stirling_pdf_url(),
+            poco_panel: default_poco_panel_url(),
+            public_site: default_public_site_url(),
+            orca_server: default_orca_server_url(),
+            custom_links: Vec::new(),
         }
     }
 }
@@ -1164,6 +1234,10 @@ pub struct LinksSaveResponse {
     pub adguard: String,
     pub vaultwarden: String,
     pub stirling_pdf: String,
+    pub poco_panel: String,
+    pub public_site: String,
+    pub orca_server: String,
+    pub custom_links: Vec<CustomLink>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

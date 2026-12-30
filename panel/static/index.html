@@ -406,10 +406,10 @@
                 </div>
               </div>
 
-              <!-- Right Cell: Tailnet Endpoints Directory -->
-              <div class="grid-cell" aria-label="Daftar Akses Cepat Tailnet">
+              <!-- Right Cell: Endpoints Directory -->
+              <div class="grid-cell" aria-label="Daftar Akses Cepat Layanan">
                 <div class="cell-bar">
-                  <h2 class="cell-title mono">Akses <span translate="no">Tailnet</span></h2>
+                  <h2 class="cell-title mono">Akses Layanan</h2>
                   <button type="button" id="btn-toggle-links-editor" class="btn btn--xs" aria-expanded="false" aria-controls="links-editor-panel">
                     <span>Atur URL</span>
                   </button>
@@ -471,6 +471,32 @@
                     </div>
                     <span class="endpoint-port mono" translate="no">:8043</span>
                   </a>
+
+                  <a id="link-poco-panel" class="endpoint-row" href="#" target="_blank" rel="noopener noreferrer">
+                    <div class="endpoint-info">
+                      <span class="endpoint-name" translate="no">POCO Panel</span>
+                      <span id="url-display-poco-panel" class="endpoint-url mono" translate="no">--</span>
+                    </div>
+                    <span class="endpoint-port mono" translate="no">:7443</span>
+                  </a>
+
+                  <a id="link-public-site" class="endpoint-row" href="#" target="_blank" rel="noopener noreferrer">
+                    <div class="endpoint-info">
+                      <span class="endpoint-name" translate="no">Website Publik</span>
+                      <span id="url-display-public-site" class="endpoint-url mono" translate="no">--</span>
+                    </div>
+                    <span class="endpoint-port mono" translate="no">:8080</span>
+                  </a>
+
+                  <a id="link-orca-server" class="endpoint-row" href="#" target="_blank" rel="noopener noreferrer">
+                    <div class="endpoint-info">
+                      <span class="endpoint-name" translate="no">Orca Remote</span>
+                      <span id="url-display-orca-server" class="endpoint-url mono" translate="no">--</span>
+                    </div>
+                    <span class="endpoint-port mono" translate="no">:6768</span>
+                  </a>
+
+                  <div id="custom-links-list" class="custom-links-list"></div>
                 </div>
               </div>
             </div>
@@ -519,10 +545,34 @@
                       <input type="url" id="input-url-vaultwarden" name="vaultwarden" class="form-input mono" autocomplete="off" spellcheck="false" placeholder="https://poco-server.tailnet.ts.net:8243…">
                     </div>
 
-                    <div class="form-field form-field--full">
+                    <div class="form-field">
                       <label for="input-url-stirling-pdf" class="form-label">URL <span translate="no">Stirling PDF (:8043)</span></label>
                       <input type="url" id="input-url-stirling-pdf" name="stirling_pdf" class="form-input mono" autocomplete="off" spellcheck="false" placeholder="https://poco-server.tailnet.ts.net:8043…">
                     </div>
+
+                    <div class="form-field">
+                      <label for="input-url-poco-panel" class="form-label">URL <span translate="no">POCO Panel (:7443)</span></label>
+                      <input type="url" id="input-url-poco-panel" name="poco_panel" class="form-input mono" autocomplete="off" spellcheck="false" placeholder="https://poco-server.tailnet.ts.net:7443…">
+                    </div>
+
+                    <div class="form-field">
+                      <label for="input-url-public-site" class="form-label">URL <span translate="no">Website Publik (:8080)</span></label>
+                      <input type="url" id="input-url-public-site" name="public_site" class="form-input mono" autocomplete="off" spellcheck="false" placeholder="https://domain-anda.my.id…">
+                    </div>
+
+                    <div class="form-field">
+                      <label for="input-url-orca-server" class="form-label">URL <span translate="no">Orca Remote (:6768)</span></label>
+                      <input type="url" id="input-url-orca-server" name="orca_server" class="form-input mono" autocomplete="off" spellcheck="false" placeholder="https://orca.domain-anda.my.id…">
+                    </div>
+                  </div>
+
+                  <div class="custom-links-editor">
+                    <div class="custom-links-editor-head">
+                      <span class="form-label">Subdomain / URL Tambahan</span>
+                      <button type="button" id="btn-add-custom-link" class="btn btn--xs">+ Tambah URL</button>
+                    </div>
+                    <div id="custom-links-editor-rows" class="custom-links-editor-rows"></div>
+                    <p id="custom-links-editor-empty" class="form-hint">Belum ada subdomain tambahan. Klik &ldquo;+ Tambah URL&rdquo; untuk menambahkan layanan atau website lain.</p>
                   </div>
 
                   <div id="links-error-msg" class="form-error-msg" role="alert" hidden></div>
